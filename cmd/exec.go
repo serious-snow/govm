@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 )
@@ -13,13 +14,13 @@ func execCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "exec",
 		Aliases:   []string{"e"},
-		Usage:     "Exec command with the PATH pointing to go version",
+		Usage:     "Run a command with the selected Go version (GOTOOLCHAIN=local)",
 		UsageText: getCmdLine("exec", "<version>", "go version"),
 		Action: func(c *cli.Context) error {
 			if c.NArg() < 2 {
 				return cli.ShowSubcommandHelp(c)
 			}
-			version := c.Args().Get(0)
+			version := trimVersion(c.Args().Get(0))
 			if !isInInstall(version) {
 				suggest := suggestVersion(version, ActionExec)
 				if suggest == "" {
@@ -30,8 +31,27 @@ func execCommand() *cli.Command {
 				version = suggest
 			}
 
-			goRoot := filepath.Join(conf.InstallPath, version, "go")
+			goRoot, err := filepath.Abs(filepath.Join(conf.InstallPath, version, "go"))
+			if err != nil {
+				return err
+			}
 			goBin := filepath.Join(goRoot, "bin")
+			args := c.Args().Slice()
+			command := args[1]
+			goExe := "go"
+			isGo := command == "go"
+			if isWin {
+				goExe = "go.exe"
+				isGo = strings.EqualFold(command, "go") || strings.EqualFold(command, goExe)
+			}
+			if isGo {
+				// A bare go command must not fall back to another Go on PATH.
+				command = filepath.Join(goBin, goExe)
+				if _, err := os.Stat(command); err != nil {
+					return err
+				}
+			}
+
 			goToolDir := filepath.Join(goRoot, "/pkg/tools/", runtime.GOOS+"_"+runtime.GOARCH)
 			if err := os.Setenv("GOTOOLDIR", goToolDir); err != nil {
 				return err
@@ -46,8 +66,8 @@ func execCommand() *cli.Command {
 				return err
 			}
 
-			args := c.Args().Slice()
-			cmd := exec.Command(args[1], args[2:]...)
+			cmd := exec.Command(command, args[2:]...)
+			cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local")
 			cmd.Stdin = os.Stdin
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
