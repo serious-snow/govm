@@ -1,5 +1,6 @@
 # Created by .ignore support plugin (hsz.mobi)
 .idea
+/.openidea/
 data
 ./govm
 govm.exe

@@ -24,6 +24,32 @@ func projectConfig(t *testing.T, dir, contents string) {
 	}
 }
 
+func TestInitFromGoMod(t *testing.T) {
+	for _, tt := range []struct{ directive, want string }{
+		{"1.26", "1.26"}, {"1.26.0", "1.26"}, {"1.26.1", "1.26.1"},
+	} {
+		t.Run(tt.directive, func(t *testing.T) {
+			a, root, _ := setupApplication(t)
+			project := t.TempDir()
+			t.Chdir(project)
+			gomod := fmt.Sprintf("module example.com/app\n\ngo %s // minimum version\n\ntoolchain go1.27.3\n", tt.directive)
+			if err := os.WriteFile("go.mod", []byte(gomod), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := runTestCLI(t, a, "init"); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.FindProject()
+			if err != nil || cfg.Version != tt.want {
+				t.Fatalf("generated project version = %q, %v, want %s", cfg.Version, err, tt.want)
+			}
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatalf("init touched global state: %v", err)
+			}
+		})
+	}
+}
+
 func TestProjectInstallPrefersLocalAndExplicitSelectorRefreshes(t *testing.T) {
 	a, root, out := setupApplication(t)
 	project := t.TempDir()

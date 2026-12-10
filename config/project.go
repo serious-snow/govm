@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/modfile"
 
 	"github.com/serious-snow/govm/pkg/version"
 )
@@ -19,6 +20,26 @@ type Project struct {
 }
 
 const projectFilename = ".govm.yaml"
+
+// ProjectVersionFromGoMod reads the Go version declared in the working directory's go.mod.
+func ProjectVersionFromGoMod() (string, error) {
+	data, err := os.ReadFile("go.mod")
+	if err != nil {
+		return "", fmt.Errorf("pass an explicit version to govm init: %w", err)
+	}
+	mod, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		return "", err
+	}
+	if mod.Go == nil {
+		return "", errors.New("go.mod has no go directive; pass a version to govm init")
+	}
+	selected := mod.Go.Version
+	if strings.Count(selected, ".") == 2 {
+		selected = strings.TrimSuffix(selected, ".0")
+	}
+	return selected, nil
+}
 
 // InitProject creates a project configuration in the working directory.
 func InitProject(rawVersion string) (string, error) {
