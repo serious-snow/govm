@@ -68,8 +68,9 @@ func (a *application) command() *cli.Command {
 		a.updateCommand(), a.upgradeCommand(), a.useCommand(),
 	}
 	for _, command := range commands {
-		a.prepareAction(command)
+		a.prepareAction(command, command.Name == "upgrade")
 	}
+	a.registerVersionCompletions(commands)
 	return &cli.Command{
 		Name: a.name, Usage: "Manage Go versions", Version: Version,
 		Description: "Install, activate, and run managed Go toolchains.",
@@ -77,31 +78,37 @@ func (a *application) command() *cli.Command {
 		// Return errors to the process entry point without printing or exiting here.
 		ExitErrHandler:         func(context.Context, *cli.Command, error) {},
 		UseShortOptionHandling: true, Suggest: true,
+		EnableShellCompletion:           true,
+		ConfigureShellCompletionCommand: configureCompletion,
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "no-colors", Usage: "disable colors"},
 			&cli.BoolFlag{Name: "no-suggest", Usage: "disable expansion of major.minor version selectors"},
 		},
-		Commands: append(commands, a.initCommand()),
+		Commands: append(commands, a.currentCommand(), a.doctorCommand(), a.initCommand()),
 	}
 }
 
-func (a *application) prepareAction(command *cli.Command) {
+func (a *application) prepareAction(command *cli.Command, canPreview bool) {
 	if action := command.Action; action != nil {
 		command.Action = func(ctx context.Context, c *cli.Command) error {
 			a.noSuggest = c.Bool("no-suggest")
 			a.noColor = c.Bool("no-colors") || a.getenv("NO_COLOR") != "" || !isTerminal(a.stdout)
-			if err := a.load(); err != nil {
+			if err := a.openStore(canPreview && c.Bool("dry-run")); err != nil {
 				return err
 			}
 			return action(ctx, c)
 		}
 	}
 	for _, subcommand := range command.Commands {
-		a.prepareAction(subcommand)
+		a.prepareAction(subcommand, canPreview)
 	}
 }
 
 func (a *application) load() error {
+	return a.openStore(false)
+}
+
+func (a *application) openStore(readOnly bool) error {
 	root := a.getenv("GOVM_HOME")
 	home, err := a.getHome()
 	if err != nil && root == "" {
@@ -111,7 +118,11 @@ func (a *application) load() error {
 	if root == "" {
 		root = filepath.Join(home, ".govm")
 	}
-	a.store, err = state.Open(root, a.getenv("GOVM_CACHE_PATH"), a.getenv("GOVM_INSTALL_PATH"))
+	open := state.Open
+	if readOnly {
+		open = state.OpenReadOnly
+	}
+	a.store, err = open(root, a.getenv("GOVM_CACHE_PATH"), a.getenv("GOVM_INSTALL_PATH"))
 	if err != nil {
 		return err
 	}
@@ -203,12 +214,20 @@ func formatSize(size int64) string {
 }
 
 func (a *application) isMinorSelector(requested string) bool {
-	v := version.New(requested)
-	return !a.noSuggest && v.Major > 0 && v.Minor >= 0 && requested == v.MinorVersion()
+	return !a.noSuggest && isMinorVersion(requested)
+}
+
+func isMinorVersion(s string) bool {
+	v := version.New(s)
+	return v.Major > 0 && v.Minor >= 0 && s == v.MinorVersion()
 }
 
 func (a *application) resolveInstalledVersion(requested string) (string, error) {
-	if a.isMinorSelector(requested) {
+	return a.findInstalledVersion(requested, a.isMinorSelector(requested))
+}
+
+func (a *application) findInstalledVersion(requested string, minor bool) (string, error) {
+	if minor {
 		if err := a.readLocalInstallVersion(); err != nil {
 			return "", err
 		}

@@ -15,8 +15,9 @@ import (
 )
 
 type Project struct {
-	Path    string
-	Version string
+	Path      string
+	Version   string
+	GoModPath string
 }
 
 const (
@@ -89,11 +90,11 @@ func FindProject() (Project, error) {
 			if err != nil {
 				return Project{}, err
 			}
-			selected, err := readProjectVersion(name)
+			project, err := readProject(name)
 			if err != nil {
 				return Project{}, fmt.Errorf("%s: %w", name, err)
 			}
-			return Project{Path: name, Version: selected}, nil
+			return project, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -103,17 +104,17 @@ func FindProject() (Project, error) {
 	}
 }
 
-func readProjectVersion(name string) (string, error) {
+func readProject(name string) (Project, error) {
 	info, err := os.Stat(name)
 	if err != nil {
-		return "", err
+		return Project{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", errors.New("project configuration must be a regular file")
+		return Project{}, errors.New("project configuration must be a regular file")
 	}
 	file, err := os.Open(name)
 	if err != nil {
-		return "", err
+		return Project{}, err
 	}
 	defer func() { _ = file.Close() }()
 	var cfg struct {
@@ -122,16 +123,20 @@ func readProjectVersion(name string) (string, error) {
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil {
-		return "", err
+		return Project{}, err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return "", errors.New("expected a single YAML document")
+		return Project{}, errors.New("expected a single YAML document")
 	}
+	project := Project{Path: name}
 	if strings.TrimSpace(cfg.Go) == goModSelector {
-		return projectVersionFromGoMod(filepath.Join(filepath.Dir(name), goModSelector))
+		project.GoModPath = filepath.Join(filepath.Dir(name), goModSelector)
+		project.Version, err = projectVersionFromGoMod(project.GoModPath)
+	} else {
+		project.Version, err = parseProjectVersion(cfg.Go)
 	}
-	return parseProjectVersion(cfg.Go)
+	return project, err
 }
 
 func parseProjectVersion(rawVersion string) (string, error) {

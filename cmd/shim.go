@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/serious-snow/govm/config"
 	"github.com/serious-snow/govm/internal/toolchain"
 )
 
@@ -54,45 +52,11 @@ func (a *application) setupCommand() *cli.Command {
 }
 
 func (a *application) runShim(ctx context.Context, args []string) error {
-	project, err := config.FindProject()
+	selected, err := a.currentToolchain()
 	if err != nil {
 		return err
 	}
-	if err := a.load(); err != nil {
-		return err
-	}
-	selected, err := a.shimVersion(project)
-	if err != nil {
-		return err
-	}
-	goRoot := filepath.Join(a.store.InstallPath, selected, "go")
-	return toolchain.Run(ctx, goRoot, append([]string{"go"}, args...), a.stdin, a.stdout, a.stderr)
-}
-
-func (a *application) shimVersion(project config.Project) (string, error) {
-	if project.Path != "" {
-		selected, err := a.resolveInstalledVersion(project.Version)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w（运行 govm install 修复）", project.Path, err)
-		}
-		if selected == "" {
-			return "", fmt.Errorf("%s: 本机缺少 Go %s，请运行 govm install", project.Path, project.Version)
-		}
-		return selected, nil
-	}
-	active := a.store.Active()
-	if active.Major <= 0 {
-		return "", errors.New("请运行 govm install <版本> 安装 Go，再运行 govm use <版本> 设置默认版本")
-	}
-	selected := active.String()
-	item, exists, err := a.store.Inspect(selected)
-	if err != nil {
-		return "", err
-	}
-	if !exists || item.Problem != "" {
-		return "", fmt.Errorf("默认 Go %s 不可用，请运行 govm install %s 或 govm use <版本>", selected, selected)
-	}
-	return selected, nil
+	return toolchain.Run(ctx, selected.root, append([]string{"go"}, args...), a.stdin, a.stdout, a.stderr)
 }
 
 func pathEqual(a, b string) bool {

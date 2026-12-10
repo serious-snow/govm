@@ -45,15 +45,29 @@ type Store struct {
 }
 
 func Open(root, cacheOverride, installOverride string) (*Store, error) {
+	return open(root, cacheOverride, installOverride, true)
+}
+
+// OpenReadOnly resolves local paths without initializing files or directories.
+func OpenReadOnly(root, cacheOverride, installOverride string) (*Store, error) {
+	return open(root, cacheOverride, installOverride, false)
+}
+
+func open(root, cacheOverride, installOverride string, initialize bool) (*Store, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, err
+	configPath := filepath.Join(root, "conf.yaml")
+	readConfig := config.ReadConfig
+	if initialize {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return nil, err
+		}
+		readConfig = config.InitConfig
 	}
-	cfg, err := config.InitConfig(root, filepath.Join(root, "conf.yaml"))
-	if err != nil {
+	cfg, err := readConfig(root, configPath)
+	if err != nil && (initialize || !errors.Is(err, os.ErrNotExist)) {
 		return nil, err
 	}
 	cachePath, err := filepath.Abs(cmp.Or(cacheOverride, cfg.CachePath))
@@ -64,9 +78,11 @@ func Open(root, cacheOverride, installOverride string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{cachePath, installPath} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+	if initialize {
+		for _, dir := range []string{cachePath, installPath} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, err
+			}
 		}
 	}
 	configuredCache, err := filepath.Abs(cfg.CachePath)
@@ -146,6 +162,9 @@ func (s *Store) Inspect(name string) (Installation, bool, error) {
 
 func (s *Store) Installed() ([]Installation, error) {
 	entries, err := os.ReadDir(s.InstallPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

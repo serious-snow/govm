@@ -75,6 +75,10 @@ $env:Path = "$env:USERPROFILE\.govm\bin;$env:Path"
 | `govm install [版本]` | 安装工具链。省略版本时读取项目配置，`--force` 可重装 |
 | `govm list --installed` | 离线查看本机版本和安装状态，可加 `--json` |
 | `govm list --upgradeable` | 查看有哪些已安装版本可升级 |
+| `govm current [--json]` | 离线查看当前目录选中的 Go 版本、可执行文件路径和选择来源 |
+| `govm doctor` | 离线诊断 PATH、项目配置和工具链安装 |
+| `govm upgrade --dry-run` | 预览升级会安装、卸载、切换或保留的版本 |
+| `govm completion <shell>` | 输出 Shell 补全脚本 |
 | `govm use <版本>`、`govm unuse` | 设置或清除全局默认版本 |
 | `govm exec <版本> go test ./...` | 用指定工具链运行一条命令。`exec` 和 Go 代理都为子进程设置 `GOTOOLCHAIN=local` |
 | `govm hold <版本>`、`govm unhold <版本>` | 保护或解除保护已安装版本 |
@@ -85,6 +89,8 @@ $env:Path = "$env:USERPROFILE\.govm\bin;$env:Path"
 
 `govm list --installed` 检查 `bin/go`（Windows 为 `bin/go.exe`）和 `VERSION`。缺少文件或版本不匹配的目录显示为 `broken`，可以用 `govm install <版本>` 修复。`--json` 可与列表筛选选项组合使用。标准输出只包含 JSON 数组，空列表输出 `[]`，诊断消息写入标准错误。每项包含 `version`、`installed`、`active`、`held` 和 `status`，适用时附带 `problem` 或 `upgradeTo`。
 
+`govm current` 使用与 Go 代理相同的选择规则。`--json` 输出一个对象，包含 `version`、`executable`、`source` 和 `sourcePath`。`source` 为 `project`（项目直接指定版本）、`go.mod`（跟随模块的 `go` 指令）或 `global`（全局默认版本），`sourcePath` 是对应的配置文件或默认版本符号链接。如果选中的工具链不可用，命令返回非零退出码并在标准错误给出提示。
+
 完整选项见 `govm --help` 或 `govm <命令> --help`。
 
 ## 升级 Go 和 govm
@@ -92,12 +98,30 @@ $env:Path = "$env:USERPROFILE\.govm\bin;$env:Path"
 ```sh
 govm update
 govm list --upgradeable
+govm upgrade --dry-run
 govm upgrade
 ```
 
 `govm upgrade` 根据缓存的官方版本目录升级各 Go 次版本系列的补丁，并保留 `hold` 保护的版本。可以用 `govm upgrade <已安装版本>` 只升级指定版本。
 
+`govm upgrade --dry-run` 读取本机缓存的版本目录，预览安装、卸载、全局默认版本切换和因 `hold` 保留的版本。缺少缓存时先运行 `govm update`。可以加版本号缩小范围，例如 `govm upgrade --dry-run 1.27.1`。
+
 通过 GitHub Releases 安装的 govm 可运行 `govm upgrade govm` 自升级。它会用新发布包的 `checksums.txt` 校验下载，再替换本机可执行文件。用 `go install` 安装的构建可以重新运行上面的源码安装命令更新。
+
+`govm upgrade --dry-run govm` 查询 GitHub 上最新的 govm 版本和对应平台的安装包名称。
+
+## 诊断与 Shell 补全
+
+运行 `govm doctor` 检查 PATH 是否优先命中 Go 代理、项目能否解析版本，以及本机是否有损坏的安装。发现问题时会给出处理提示并返回非零退出码。
+
+将对应命令加入 Shell 配置文件可自动启用补全。版本建议来自本机，例如 `govm use 1.27<Tab>`。
+
+| Shell | 启用命令 |
+|---|---|
+| Bash | `source <(govm completion bash)` |
+| Zsh | `autoload -Uz compinit && compinit && source <(govm completion zsh)` |
+| Fish | `govm completion fish \| source` |
+| PowerShell | `govm completion pwsh > govm.ps1`，然后用 `. ./govm.ps1` 加载脚本 |
 
 ## 配置与数据
 

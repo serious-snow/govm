@@ -16,42 +16,80 @@ func (a *application) upgradeCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "upgrade",
 		Usage:     "Upgrade installed Go versions or govm itself",
-		UsageText: a.getCmdLine("upgrade", "[<version>|govm]"),
+		UsageText: a.getCmdLine("upgrade", "[--dry-run]", "[<version>|govm]"),
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "dry-run", Usage: "preview changes without applying them", Local: true},
+		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			v := c.Args().First()
-			if v == "govm" {
-				return a.upgradeGOVM(ctx)
+			if c.NArg() > 1 {
+				return errors.New("govm upgrade accepts at most one version or govm")
 			}
-			return a.upgrade(ctx, trimVersion(v))
+			v := c.Args().First()
+			dryRun := c.Bool("dry-run")
+			if v == "govm" {
+				return a.upgradeGOVM(ctx, dryRun)
+			}
+			return a.upgrade(ctx, trimVersion(v), dryRun)
 		},
 	}
 }
 
-func (a *application) upgrade(ctx context.Context, v string) error {
+type goUpgrade struct {
+	target  string
+	remove  []string
+	keep    []string
+	install bool
+}
+
+func (a *application) upgrade(ctx context.Context, v string, dryRun bool) error {
 	if err := a.readLocalInstallVersion(); err != nil {
 		return err
 	}
-	if err := a.readHolds(ctx); err != nil {
+	var err error
+	if dryRun {
+		a.holdVersions, err = a.store.PreviewHolds()
+	} else {
+		err = a.readHolds(ctx)
+	}
+	if err != nil {
 		return err
 	}
-	a.readCatalog()
+	if dryRun {
+		a.remoteVersion, err = a.store.Catalog()
+		if err != nil {
+			return fmt.Errorf("读取缓存版本列表失败（可运行 govm update 恢复）：%w", err)
+		}
+		if len(a.remoteVersion.Go) == 0 {
+			return errors.New("本机没有缓存的 Go 版本目录，请先运行 govm update")
+		}
+	} else {
+		a.readCatalog()
+	}
 	groups := a.getUpgradeableList()
 	if v != "" {
 		if !a.isInInstall(v) {
 			return fmt.Errorf("未安装 Go %s", v)
 		}
-		if a.isHold(v) {
+		if !dryRun && a.isHold(v) {
 			return fmt.Errorf("已保留 Go %s", v)
 		}
 		groups = filterUpgrade(groups, v)
 	}
 	if len(groups) == 0 {
+		if dryRun && v != "" && a.isHold(v) {
+			a.Printf("保留 Go %s (hold)\n", v)
+		}
 		a.Println("没有可升级的版本")
 		return nil
 	}
+	plan := a.planGoUpgrades(groups)
+	if dryRun {
+		a.printGoUpgradePlan(plan)
+		return nil
+	}
 	var errs []error
-	for _, target := range slices.Sorted(maps.Keys(groups)) {
-		if err := a.upgradeTo(ctx, target, groups[target]); err != nil {
+	for _, step := range plan {
+		if err := a.upgradeTo(ctx, step); err != nil {
 			errs = append(errs, err)
 		}
 		if ctx.Err() != nil {
@@ -73,13 +111,48 @@ func filterUpgrade(groups map[string][]*version.Version, v string) map[string][]
 	return nil
 }
 
-func (a *application) upgradeTo(ctx context.Context, target string, sources []*version.Version) error {
-	sources = slices.DeleteFunc(sources, func(source *version.Version) bool { return a.isHold(source.String()) })
-	if len(sources) == 0 {
+func (a *application) planGoUpgrades(groups map[string][]*version.Version) []goUpgrade {
+	var plan []goUpgrade
+	for _, target := range slices.Sorted(maps.Keys(groups)) {
+		step := goUpgrade{target: target}
+		for _, source := range groups[target] {
+			v := source.String()
+			if a.isHold(v) {
+				step.keep = append(step.keep, v)
+			} else {
+				step.remove = append(step.remove, v)
+			}
+		}
+		step.install = len(step.remove) != 0 && !a.isInInstall(target)
+		plan = append(plan, step)
+	}
+	return plan
+}
+
+func (a *application) printGoUpgradePlan(plan []goUpgrade) {
+	active := a.store.Active().String()
+	for _, step := range plan {
+		if step.install {
+			a.Printf("安装 Go %s\n", step.target)
+		}
+		for _, v := range step.remove {
+			if v == active {
+				a.Printf("切换全局默认 Go %s -> %s\n", v, step.target)
+			}
+			a.Printf("卸载 Go %s，清理对应缓存\n", v)
+		}
+		for _, v := range step.keep {
+			a.Printf("保留 Go %s (hold)\n", v)
+		}
+	}
+}
+
+func (a *application) upgradeTo(ctx context.Context, step goUpgrade) error {
+	if len(step.remove) == 0 {
 		return nil
 	}
-	if !a.isInInstall(target) {
-		if err := a.installRelease(ctx, target, false); err != nil {
+	if step.install {
+		if err := a.installRelease(ctx, step.target, false); err != nil {
 			return err
 		}
 		if err := a.readLocalInstallVersion(); err != nil {
@@ -87,12 +160,12 @@ func (a *application) upgradeTo(ctx context.Context, target string, sources []*v
 		}
 	}
 	var errs []error
-	for _, source := range sources {
-		if err := a.uninstallVersion(ctx, source.String(), target); err != nil {
+	for _, v := range step.remove {
+		if err := a.uninstallVersion(ctx, v, step.target); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		a.Printf("Go %s -> %s\n", source, target)
+		a.Printf("Go %s -> %s\n", v, step.target)
 	}
 	return errors.Join(errs...)
 }

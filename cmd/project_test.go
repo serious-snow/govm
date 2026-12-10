@@ -174,13 +174,10 @@ func TestProjectInstallRefreshesIfNoUsableLocalMatch(t *testing.T) {
 	}
 }
 
-func TestShimProjectSelectionAndMissingVersion(t *testing.T) {
-	a, root, _ := setupApplication(t)
-	if err := a.load(); err != nil {
-		t.Fatal(err)
-	}
-	fakeInstall(t, root, "1.27.0")
-	fakeInstall(t, root, "1.27.3")
+func TestCurrentProjectSelectionAndMissingVersion(t *testing.T) {
+	a, root, out := setupApplication(t)
+	exact := fakeInstall(t, root, "1.27.0")
+	latestPatch := fakeInstall(t, root, "1.27.3")
 	fakeInstall(t, root, "1.27.4rc1")
 	project := t.TempDir()
 	subdir := filepath.Join(project, "nested")
@@ -191,18 +188,33 @@ func TestShimProjectSelectionAndMissingVersion(t *testing.T) {
 	projectConfig(t, project, "go: go.mod\n")
 	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.0\n")
 	projectConfig(t, subdir, "go: go1.27.0\n")
-	for _, tt := range []struct{ dir, want string }{{subdir, "1.27.0"}, {project, "1.27.3"}} {
+	for _, tt := range []struct{ dir, version, executableRoot, source, sourceFile string }{
+		{subdir, "1.27.0", exact, "project", ".govm.yaml"},
+		{project, "1.27.3", latestPatch, "go.mod", "go.mod"},
+	} {
 		t.Chdir(tt.dir)
-		cfg, err := config.FindProject()
-		if err != nil {
+		out.Reset()
+		if err := runTestCLI(t, a, "current", "--json"); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := a.shimVersion(cfg); got != tt.want || err != nil {
-			t.Errorf("shim selection in %s = %q, %v, want %s", tt.dir, got, err, tt.want)
+		var got toolchainSelection
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := toolchainSelection{
+			Version:    tt.version,
+			Executable: filepath.Join(tt.executableRoot, "bin", toolchain.GoExecutable()),
+			Source:     tt.source,
+			SourcePath: filepath.Join(tt.dir, tt.sourceFile),
+		}
+		if got != want {
+			t.Errorf("current in %s = %+v, want %+v", tt.dir, got, want)
 		}
 	}
-	if _, err := a.shimVersion(config.Project{Path: ".govm.yaml", Version: "1.27.1"}); err == nil || !strings.Contains(err.Error(), "govm install") {
-		t.Fatalf("expected missing version hint, got %v", err)
+	projectConfig(t, project, "go: go1.27.1\n")
+	out.Reset()
+	if err := runTestCLI(t, a, "current", "--json"); err == nil || !strings.Contains(err.Error(), "govm install") || out.Len() != 0 {
+		t.Fatalf("missing toolchain: got stdout %q and error %v, want only an install hint", out, err)
 	}
 }
 

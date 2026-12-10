@@ -60,6 +60,15 @@ func (s *Store) Holds(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
 
+// PreviewHolds reads current or legacy holds without migrating storage.
+func (s *Store) PreviewHolds() ([]string, error) {
+	state, err := s.readHoldState()
+	if errors.Is(err, os.ErrNotExist) {
+		state, _, err = s.readLegacyHolds()
+	}
+	return state.Holds, err
+}
+
 // WithHolds keeps the hold snapshot valid until action finishes (e.g. during removal).
 func (s *Store) WithHolds(ctx context.Context, action func([]string) error) error {
 	return s.lockHolds(ctx, func(state holdState) error { return action(state.Holds) })
@@ -105,6 +114,14 @@ func (s *Store) lockHolds(ctx context.Context, action func(holdState) error) err
 }
 
 func (s *Store) migrateHolds() (holdState, error) {
+	state, source, err := s.readLegacyHolds()
+	if err == nil && source != "" {
+		err = saveJSON(s.holdPath(), state)
+	}
+	return state, err
+}
+
+func (s *Store) readLegacyHolds() (holdState, string, error) {
 	state := holdState{SchemaVersion: holdSchemaVersion, Holds: []string{}}
 	var source string
 	seen := make(map[string]bool)
@@ -119,24 +136,21 @@ func (s *Store) migrateHolds() (holdState, error) {
 			continue
 		}
 		if err != nil {
-			return holdState{}, err
+			return holdState{}, "", err
 		}
 		var holds []string
 		if err := json.Unmarshal(data, &holds); err != nil {
-			return holdState{}, fmt.Errorf("migrate %s: %w", name, err)
+			return holdState{}, "", fmt.Errorf("parse legacy holds %s: %w", name, err)
 		}
 		slices.Sort(holds)
 		holds = slices.Compact(holds)
 		if source != "" && !slices.Equal(state.Holds, holds) {
-			return holdState{}, fmt.Errorf("conflicting hold files %s and %s; resolve them before migrating", source, name)
+			return holdState{}, "", fmt.Errorf("conflicting hold files %s and %s; resolve them before migrating", source, name)
 		}
 		if len(holds) > 0 {
 			state.Holds = holds
 		}
 		source = name
 	}
-	if source != "" {
-		return state, saveJSON(s.holdPath(), state)
-	}
-	return state, nil
+	return state, source, nil
 }

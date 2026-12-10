@@ -58,7 +58,7 @@ func (a *application) checkGovmUpdate(ctx context.Context) {
 	}
 }
 
-func (a *application) upgradeGOVM(ctx context.Context) error {
+func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
 	if Version == "dev" {
 		return errors.New("development builds cannot self-upgrade")
 	}
@@ -69,6 +69,10 @@ func (a *application) upgradeGOVM(ctx context.Context) error {
 	tag := release.GetTagName()
 	if !version.New(tag).Greater(*version.New(Version)) {
 		a.Println("govm 已是最新版本")
+		return nil
+	}
+	if dryRun {
+		a.Printf("升级 govm %s -> %s (%s)\n", Version, tag, asset.GetName())
 		return nil
 	}
 	checksum, err := releaseChecksum(ctx, release, asset.GetName())

@@ -26,6 +26,15 @@ func (c Config) Sync() error {
 }
 
 func InitConfig(processDir, configPath string) (Config, error) {
+	cfg, err := ReadConfig(processDir, configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, cfg.Sync()
+	}
+	return cfg, err
+}
+
+// ReadConfig returns defaults and os.ErrNotExist when the file is missing.
+func ReadConfig(processDir, configPath string) (Config, error) {
 	defaults := Config{
 		CachePath:   filepath.Join(processDir, ".cache"),
 		InstallPath: filepath.Join(processDir, ".install"),
@@ -33,7 +42,7 @@ func InitConfig(processDir, configPath string) (Config, error) {
 	}
 	data, err := os.ReadFile(configPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return defaults, defaults.Sync()
+		return defaults, err
 	}
 	if err != nil {
 		return Config{}, err
