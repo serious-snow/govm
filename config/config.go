@@ -1,46 +1,52 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/serious-snow/govm/internal/localfile"
 )
 
 type Config struct {
 	CachePath   string `yaml:"cachePath"`
 	InstallPath string `yaml:"installPath"`
-	AutoSetEnv  *bool  `yaml:"autoSetEnv"` // 自动设置环境变量
 	path        string
 }
 
-func (c *Config) Sync() {
-	allBytes, err := yaml.Marshal(c)
+func (c Config) Sync() error {
+	data, err := yaml.Marshal(c)
 	if err != nil {
-		return
+		return err
 	}
-	err = os.WriteFile(c.path, allBytes, 0o644)
-	if err != nil {
-		return
-	}
+	return localfile.Write(c.path, data)
 }
 
-func InitConfig(processDir, configPath string) (conf Config, err error) {
-	allBytes, err := os.ReadFile(configPath)
-	if err != nil {
-		conf = Config{
-			CachePath:   filepath.Join(processDir, ".cache"),
-			InstallPath: filepath.Join(processDir, ".install"),
-			path:        configPath,
-		}
-		allBytes, err = yaml.Marshal(conf)
-		if err != nil {
-			return
-		}
-		err = os.WriteFile(configPath, allBytes, 0o644)
-		return
+func InitConfig(processDir, configPath string) (Config, error) {
+	defaults := Config{
+		CachePath:   filepath.Join(processDir, ".cache"),
+		InstallPath: filepath.Join(processDir, ".install"),
+		path:        configPath,
 	}
-	err = yaml.Unmarshal(allBytes, &conf)
-	conf.path = configPath
-	return
+	data, err := os.ReadFile(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return defaults, defaults.Sync()
+	}
+	if err != nil {
+		return Config{}, err
+	}
+	cfg := defaults
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse %s: %w", configPath, err)
+	}
+	if cfg.CachePath == "" {
+		cfg.CachePath = defaults.CachePath
+	}
+	if cfg.InstallPath == "" {
+		cfg.InstallPath = defaults.InstallPath
+	}
+	return cfg, nil
 }

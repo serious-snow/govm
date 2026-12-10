@@ -1,90 +1,37 @@
 package cmd
 
 import (
-	"os"
-	"path/filepath"
+	"context"
 
 	"github.com/urfave/cli/v3"
-
-	"github.com/serious-snow/govm/pkg/utils/path"
 )
 
-func cacheCommand() *cli.Command {
+func (a *application) cacheCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "cache",
 		Aliases:   []string{"c"},
-		Usage:     "Cache manager",
-		UsageText: getCmdLine("cache", "[dir]", "[clear]"),
+		Usage:     "Manage cached Go archives",
+		UsageText: a.getCmdLine("cache", "[dir|clear|size]"),
 		Commands: []*cli.Command{
 			{
-				Name:  "dir",
-				Usage: "Print cache dir",
-				Action: func(context *cli.Context) error {
-					Println(conf.CachePath)
+				Name: "dir", Usage: "Print cache directory",
+				Action: func(_ context.Context, _ *cli.Command) error {
+					a.Println(a.store.CachePath)
 					return nil
 				},
 			},
 			{
-				Name:  "clear",
-				Usage: "Clear cache",
-				Action: func(context *cli.Context) error {
-					if !path.PathIsExisted(conf.CachePath) {
-						return nil
-					}
-					fileInfoList, err := os.ReadDir(conf.CachePath)
-					if err != nil {
-						printError("读取缓存目录失败：" + err.Error())
-						return nil
-					}
-					for _, info := range fileInfoList {
-
-						if info.IsDir() {
-							continue
-						}
-
-						switch filepath.Ext(info.Name()) {
-						case ".json":
-						default:
-							if err := os.Remove(filepath.Join(conf.CachePath, info.Name())); err != nil {
-								printError("删除缓存文件失败：" + err.Error())
-							}
-						}
-
-					}
-					return nil
-				},
+				Name: "clear", Usage: "Remove cached Go archives",
+				Action: func(_ context.Context, _ *cli.Command) error { return a.store.ClearArchives() },
 			},
 			{
-				Name:  "size",
-				Usage: "Show cache size",
-				Action: func(context *cli.Context) error {
-					size := int64(0)
-					defer func() {
-						Println(formatSize(size))
-					}()
-					if !path.PathIsExisted(conf.CachePath) {
-						return nil
-					}
-					fileInfoList, err := os.ReadDir(conf.CachePath)
+				Name: "size", Usage: "Show size of cached Go archives",
+				Action: func(_ context.Context, _ *cli.Command) error {
+					size, err := a.store.ArchiveSize()
 					if err != nil {
-						printError("读取缓存目录失败：" + err.Error())
-						return nil
+						return err
 					}
-					for _, info := range fileInfoList {
-
-						if info.IsDir() {
-							continue
-						}
-
-						switch filepath.Ext(info.Name()) {
-						case ".json":
-						default:
-							if info, err := info.Info(); err == nil {
-								size += info.Size()
-							}
-						}
-
-					}
+					a.Println(formatSize(size))
 					return nil
 				},
 			},

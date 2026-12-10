@@ -1,48 +1,15 @@
 version: "2"
-output:
-  formats:
-    text:
-      path: stdout
-      print-linter-name: true
-      print-issued-lines: true
+
 linters:
-  default: none
+  default: standard
   enable:
-    - errcheck
-    - gocyclo
-    - govet
-    - ineffassign
     - misspell
-    - staticcheck
-    - unused
-  settings:
-    gocyclo:
-      min-complexity: 20
-  exclusions:
-    generated: lax
-    presets:
-      - comments
-      - common-false-positives
-      - legacy
-      - std-error-handling
-    paths:
-      - third_party$
-      - builtin$
-      - examples$
+
 formatters:
   enable:
-    - gci
     - gofumpt
+    - goimports
   settings:
-    gci:
-      sections:
-        - standard
-        - default
-        - prefix(gitlab.test.com)
-        - localmodule
-  exclusions:
-    generated: lax
-    paths:
-      - third_party$
-      - builtin$
-      - examples$
+    goimports:
+      local-prefixes:
+        - github.com/serious-snow/govm

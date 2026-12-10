@@ -1,434 +1,243 @@
+// Package cmd implements the govm command-line interface.
 package cmd
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/fatih/color"
-	"github.com/manifoldco/promptui"
+	"github.com/google/go-github/v66/github"
+	"github.com/mattn/go-isatty"
 	"github.com/urfave/cli/v3"
 
-	"github.com/serious-snow/govm/config"
-	"github.com/serious-snow/govm/pkg/utils/path"
+	"github.com/serious-snow/govm/internal/state"
+	"github.com/serious-snow/govm/internal/toolchain"
 	"github.com/serious-snow/govm/pkg/version"
 )
 
-const (
-	downloadLink = "https://go.dev/dl/"
-)
+// Version is set at build time for release binaries.
+var Version = "dev"
 
-var (
-	app *cli.Command
+type application struct {
+	name        string
+	stdin       io.Reader
+	stdout      io.Writer
+	stderr      io.Writer
+	getenv      func(string) string
+	getHome     func() (string, error)
+	gitClient   *github.Client
+	downloadURL string
 
-	flagNoSuggest bool
-
-	Version = "dev"
-)
-
-var (
-	conf                 config.Config
+	store                *state.Store
 	homeDir              string
-	processDir           string
-	remoteVersion        RemoteVersion
+	remoteVersion        state.Catalog
+	installations        []state.Installation
 	localInstallVersions []*version.Version
 	holdVersions         []string
-
-	currentUse version.Version
-
-	pName    string
-	isWin    bool
-	linkPath string // 软连接路径
-	envPath  string // 环境变量路径
-)
-
-func init() {
-	pName = filepath.Base(os.Args[0])
-	isWin = runtime.GOOS == "windows"
+	noSuggest            bool
+	noColor              bool
 }
 
-func Run() error {
+func Run() error { return RunContext(context.Background(), os.Args) }
+
+func RunContext(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		args = []string{"govm"}
+	}
+	a := &application{
+		name: filepath.Base(args[0]), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		getenv: os.Getenv, getHome: os.UserHomeDir, gitClient: github.NewClient(nil),
+		downloadURL: toolchain.DownloadURL,
+	}
+	if a.name == "go" || (os.PathSeparator == '\\' &&
+		(strings.EqualFold(a.name, "go") || strings.EqualFold(a.name, toolchain.GoExecutable()))) {
+		return a.runShim(ctx, args[1:])
+	}
+	return a.command().Run(ctx, args)
+}
+
+func (a *application) command() *cli.Command {
+	commands := []*cli.Command{
+		a.cacheCommand(), a.execCommand(), a.holdCommand(), a.installCommand(),
+		a.listCommand(), a.setupCommand(), a.unholdCommand(), a.uninstallCommand(), a.unuseCommand(),
+		a.updateCommand(), a.upgradeCommand(), a.useCommand(),
+	}
+	for _, command := range commands {
+		a.prepareAction(command)
+	}
+	return &cli.Command{
+		Name: a.name, Usage: "Manage Go versions", Version: Version,
+		Description: "Install, activate, and run managed Go toolchains.",
+		Reader:      a.stdin, Writer: a.stdout, ErrWriter: a.stderr,
+		// Return errors to the process entry point without printing or exiting here.
+		ExitErrHandler:         func(context.Context, *cli.Command, error) {},
+		UseShortOptionHandling: true, Suggest: true,
+		Flags: []cli.Flag{
+			&cli.BoolFlag{Name: "no-colors", Usage: "disable colors"},
+			&cli.BoolFlag{Name: "no-suggest", Usage: "disable expansion of major.minor version selectors"},
+		},
+		Commands: append(commands, a.initCommand()),
+	}
+}
+
+func (a *application) prepareAction(command *cli.Command) {
+	if action := command.Action; action != nil {
+		command.Action = func(ctx context.Context, c *cli.Command) error {
+			a.noSuggest = c.Bool("no-suggest")
+			a.noColor = c.Bool("no-colors") || a.getenv("NO_COLOR") != "" || !isTerminal(a.stdout)
+			if err := a.load(); err != nil {
+				return err
+			}
+			return action(ctx, c)
+		}
+	}
+	for _, subcommand := range command.Commands {
+		a.prepareAction(subcommand)
+	}
+}
+
+func (a *application) load() error {
+	root := a.getenv("GOVM_HOME")
+	home, err := a.getHome()
+	if err != nil && root == "" {
+		return err
+	}
+	a.homeDir = home
+	if root == "" {
+		root = filepath.Join(home, ".govm")
+	}
+	a.store, err = state.Open(root, a.getenv("GOVM_CACHE_PATH"), a.getenv("GOVM_INSTALL_PATH"))
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (a *application) readCatalog() {
+	catalog, err := a.store.Catalog()
+	a.remoteVersion = catalog
+	if err != nil {
+		a.Errorf("读取缓存版本列表失败（可运行 govm update 恢复）：%v\n", err)
+	}
+}
+
+func (a *application) readHolds(ctx context.Context) error {
 	var err error
-	homeDir, err = os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	processDir = filepath.Join(homeDir, ".govm")
-
-	err = path.MakeDir(processDir)
-	if err != nil {
-		return err
-	}
-
-	{
-		configPath := filepath.Join(processDir, "conf.yaml")
-		conf, err = config.InitConfig(processDir, configPath)
-		if err != nil {
-			return err
-		}
-
-		err = path.MakeDir(conf.InstallPath)
-		if err != nil {
-			return err
-		}
-
-		err = path.MakeDir(conf.CachePath)
-		if err != nil {
-			return err
-		}
-	}
-
-	linkPath = filepath.Join(processDir, "go")
-	envPath = filepath.Join(linkPath, "bin")
-
-	{
-		app = &cli.Command{
-			Name:        pName,
-			Usage:       "Manage go version",
-			UsageText:   "",
-			ArgsUsage:   "",
-			Version:     Version,
-			Description: "a go version manager.\n" + printEnv(),
-			Flags: []cli.Flag{
-				&cli.BoolFlag{
-					Name:       "no-colors",
-					Usage:      "disable colors",
-					Persistent: true,
-				},
-				&cli.BoolFlag{
-					Name:        "no-suggest",
-					Usage:       "disable suggest",
-					Persistent:  true,
-					Destination: &flagNoSuggest,
-				},
-			},
-			Before: func(c *cli.Context) error {
-				color.NoColor = color.NoColor || c.Bool("no-colors")
-				return nil
-			},
-
-			Commands: []*cli.Command{
-				listCommand(),
-				installCommand(),
-				useCommand(),
-				cacheCommand(),
-				uninstallCommand(),
-				unuseCommand(),
-				execCommand(),
-				updateCommand(),
-				upgradeCommand(),
-				holdCommand(),
-				unholdCommand(),
-			},
-			UseShortOptionHandling: true,
-			Suggest:                true,
-			Reader:                 os.Stdin,
-			Writer:                 os.Stdout,
-			ErrWriter:              os.Stderr,
-		}
-
-		sort.Sort(cli.FlagsByName(app.Flags))
-		sort.Slice(app.Commands, func(i, j int) bool {
-			return app.Commands[i].Name < app.Commands[j].Name
-		})
-	}
-
-	{
-		// 检查环境变量
-		initEnvPath()
-		// 读取本地安装版本
-		readLocalInstallVersion()
-		// 读取本地缓存列表
-		readLocalRemoteVersion()
-		// 读取当前使用的版本
-		readCurrentUseVersion()
-		// 读取本地hold的版本列表
-		readLocalHoldVersion()
-	}
-
-	return app.Run(context.Background(), os.Args)
+	a.holdVersions, err = a.store.Holds(ctx)
+	return err
 }
 
-func printEnv() string {
-	sb := strings.Builder{}
+func (a *application) saveLocalRemoteVersion() error { return a.store.SaveCatalog(a.remoteVersion) }
 
-	if !strings.Contains(os.Getenv("PATH"), envPath) {
-		sb.WriteString(fmt.Sprintf("\nplease set environment：%s", color.RedString(envPath)))
+func (a *application) readLocalInstallVersion() error {
+	installations, err := a.store.Installed()
+	if err != nil {
+		return err
+	}
+	a.installations = installations
+	a.localInstallVersions = a.localInstallVersions[:0]
+	for _, item := range installations {
+		if item.Problem == "" {
+			a.localInstallVersions = append(a.localInstallVersions, item.Version)
+		}
+	}
+	return nil
+}
+
+func (a *application) isInInstall(v string) bool {
+	return slices.ContainsFunc(a.localInstallVersions, func(installed *version.Version) bool { return installed.String() == v })
+}
+
+func (a *application) isHold(v string) bool { return slices.Contains(a.holdVersions, v) }
+
+func (a *application) findRelease(v string) *state.GoRelease {
+	for _, release := range a.remoteVersion.Go {
+		if release != nil && release.Version.String() == v {
+			return release
+		}
+	}
+	return nil
+}
+
+func trimVersion(v string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v), "go"), "v")
+}
+
+func (a *application) getCmdLine(args ...string) string {
+	return strings.Join(append([]string{a.name}, args...), " ")
+}
+
+func (a *application) printCmdLine(args ...string) { a.Println(a.getCmdLine(args...)) }
+
+func (a *application) color(attribute color.Attribute) *color.Color {
+	c := color.New(attribute)
+	if a.noColor {
+		c.DisableColor()
 	} else {
-		sb.WriteString("\nenvironment set success.")
+		c.EnableColor()
 	}
-
-	if len(remoteVersion.Govm.Version) == 0 || Version == "dev" {
-		return sb.String()
-	}
-
-	remote := version.New(remoteVersion.Govm.Version)
-	local := version.New(Version)
-
-	if !version.Equal(*remote, *local) {
-		sb.WriteString(fmt.Sprintf("\nplease update govm to %s", color.GreenString(remoteVersion.Govm.Version)))
-	}
-
-	return sb.String()
+	return c
 }
 
-func isInstall(info version.Version) bool {
-	for _, vInfo := range localInstallVersions {
-		if vInfo.Compare(info) == 0 {
-			return true
-		}
-	}
-	return false
-}
+func (a *application) printInfo(msg string) { a.Println(a.color(color.FgGreen).Sprint(msg)) }
 
-func readLocalRemoteVersion() {
-	cacheJsonPath := filepath.Join(conf.CachePath, "version.json")
-	buf, err := os.ReadFile(cacheJsonPath)
-	if err != nil {
-		return
-	}
-	// Try to unmarshal into full struct first
-	if err := json.Unmarshal(buf, &remoteVersion); err != nil {
-		// If that fails, try unmarshaling into just the Go field for backward compatibility
-		_ = json.Unmarshal(buf, &remoteVersion.Go)
-	}
-}
-
-func saveLocalRemoteVersion() error {
-	cacheJsonPath := filepath.Join(conf.CachePath, "version.json")
-	file, err := os.OpenFile(cacheJsonPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err := json.NewEncoder(file).Encode(remoteVersion); err != nil {
-		return err
-	}
-	return nil
-}
-
-func readLocalHoldVersion() {
-	filename := filepath.Join(conf.CachePath, "hold.json")
-	buf, err := os.ReadFile(filename)
-	if err != nil {
-		return
-	}
-	holdVersions = make([]string, 0)
-	_ = json.Unmarshal(buf, &holdVersions)
-}
-
-func saveLocalHoldVersion() error {
-	filename := filepath.Join(conf.CachePath, "hold.json")
-	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err := json.NewEncoder(file).Encode(holdVersions); err != nil {
-		return err
-	}
-	return nil
-}
-
-func readLocalInstallVersion() {
-	fileInfoList, err := os.ReadDir(conf.InstallPath)
-	if err != nil {
-		return
-	}
-	localInstallVersions = make([]*version.Version, 0)
-	for _, info := range fileInfoList {
-		if !info.IsDir() {
-			continue
-		}
-
-		vInfo := version.New(info.Name())
-		if vInfo.Valid() {
-			localInstallVersions = append(localInstallVersions, vInfo)
-		}
-	}
-
-	version.SortV(localInstallVersions).Reverse()
-}
-
-func printError(msg string) {
-	ErrorLn(color.RedString(msg))
-}
-
-func printInfo(msg string) {
-	Println(color.GreenString(msg))
-}
-
-func isInLocalCache(ver string) bool {
-	v := version.New(ver)
-	for _, cacheVersion := range remoteVersion.Go {
-		if version.Equal(*v, cacheVersion.Version) {
-			return true
-		}
-	}
-	return false
-}
-
-func isInInstall(ver string) bool {
-	v := version.New(ver)
-	for _, cacheVersion := range localInstallVersions {
-		if version.Equal(*v, *cacheVersion) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func readCurrentUseVersion() {
-	to, err := os.Readlink(linkPath)
-	if err != nil {
-		return
-	}
-
-	// Use filepath to properly handle path separators
-	relPath, err := filepath.Rel(conf.InstallPath, to)
-	if err != nil {
-		return
-	}
-
-	// Clean the path and extract version
-	versionStr := filepath.Base(relPath)
-	versionStr = strings.TrimPrefix(versionStr, "go")
-	v := version.New(versionStr)
-	if v != nil {
-		currentUse = *v
-	}
-}
-
-func trimVersion(version string) string {
-	version = strings.TrimSpace(version)
-	version = strings.TrimPrefix(version, "go")
-	version = strings.TrimPrefix(version, "v")
-	return version
-}
-
-func getCmdLine(cmd ...string) string {
-	newCmd := append([]string{pName}, cmd...)
-	return strings.Join(newCmd, " ")
-}
-
-func printCmdLine(cmd ...string) {
-	Println(getCmdLine(cmd...))
+func isTerminal(stream any) bool {
+	f, ok := stream.(*os.File)
+	return ok && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
 }
 
 func formatSize(size int64) string {
-	fSize := float64(size)
-	units := []string{"B", "KB", "MB", "GB"}
-	idx := 0
-	for fSize >= 1024 && idx < len(units)-1 {
-		fSize /= 1024
-		idx++
+	value := float64(size)
+	units := [...]string{"B", "KB", "MB", "GB"}
+	i := 0
+	for value >= 1024 && i < len(units)-1 {
+		value /= 1024
+		i++
 	}
-	return fmt.Sprintf("%.2f%s", fSize, units[idx])
+	return fmt.Sprintf("%.2f%s", value, units[i])
 }
 
-func initEnvPath() {
-	if strings.Contains(os.Getenv("PATH"), envPath) {
-		return
-	}
-
-	if conf.AutoSetEnv != nil {
-		return
-	}
-
-	prompt := promptui.Prompt{
-		Label:     "是否设置环境变量",
-		IsConfirm: true,
-		Default:   "y",
-	}
-
-	v, err := prompt.Run()
-	if err != nil {
-		if errors.Is(err, promptui.ErrInterrupt) {
-			os.Exit(130)
-		}
-	}
-
-	ok := strings.ToLower(v) == "y"
-
-	conf.AutoSetEnv = &ok
-	conf.Sync()
-
-	if ok {
-		SetEnv()
-	}
+func (a *application) isMinorSelector(requested string) bool {
+	v := version.New(requested)
+	return !a.noSuggest && v.Major > 0 && v.Minor >= 0 && requested == v.MinorVersion()
 }
 
-func getDownloadFilename(version string) string {
-	suffix := "tar.gz"
-	if isWin {
-		suffix = "zip"
-	}
-
-	return fmt.Sprintf("go%s.%s-%s.%s", version, runtime.GOOS, runtime.GOARCH, suffix)
-}
-
-type Action uint16
-
-const (
-	ActionInstall Action = iota + 1
-	ActionUse
-	ActionExec
-)
-
-func suggestVersion(ver string, action Action) string {
-	if flagNoSuggest {
-		return ""
-	}
-	v := version.New(ver)
-
-	minorVersion := v.MinorVersion()
-	if v.String() != minorVersion {
-		return ""
-	}
-	ver = ""
-	switch action {
-	case ActionInstall:
-		versions := make([]*version.Version, 0, len(remoteVersion.Go))
-		for _, info := range remoteVersion.Go {
-			versions = append(versions, &info.Version)
+func (a *application) resolveInstalledVersion(requested string) (string, error) {
+	if a.isMinorSelector(requested) {
+		if err := a.readLocalInstallVersion(); err != nil {
+			return "", err
 		}
-		vls := GetMinorGroup(versions)[minorVersion]
-		for _, ve := range vls {
-			if isInInstall(ve.String()) {
-				ver = ve.String()
-				break
+		// Installed versions are sorted newest first.
+		for _, installed := range a.localInstallVersions {
+			if !installed.RC && !installed.Beta && installed.MinorVersion() == requested {
+				return installed.String(), nil
 			}
 		}
-		if ver == "" {
-			if len(vls) != 0 {
-				ver = vls[0].String()
-			}
+	} else {
+		item, exists, err := a.store.Inspect(requested)
+		if err != nil {
+			return "", err
 		}
-
-	case ActionUse, ActionExec:
-		vls := GetMinorGroup(localInstallVersions)[minorVersion]
-		for _, ve := range vls {
-			if isInInstall(ve.String()) {
-				ver = ve.String()
-				break
+		if exists {
+			if item.Problem != "" {
+				return "", fmt.Errorf("安装不完整的 Go %s：%s，请重新安装", requested, item.Problem)
 			}
+			return requested, nil
 		}
 	}
-
-	return ver
+	return "", nil
 }
 
 func GetMinorGroup(list []*version.Version) map[string][]*version.Version {
-	m := make(map[string][]*version.Version)
+	groups := make(map[string][]*version.Version)
 	for _, v := range list {
-		m[v.MinorVersion()] = append(m[v.MinorVersion()], v)
+		key := v.MinorVersion()
+		groups[key] = append(groups[key], v)
 	}
-	return m
+	return groups
 }

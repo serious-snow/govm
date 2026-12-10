@@ -4,144 +4,114 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func FileIsExisted(filename string) bool {
-	if _, err := os.Stat(filename); os.IsNotExist(err) {
-		return false
-	}
-	return true
+	_, err := os.Stat(filename)
+	return err == nil
 }
 
 func PathIsExisted(name string) bool {
-	if info, err := os.Stat(name); err == nil {
-		return info.IsDir()
-	}
-	return false
-}
-
-// MakeDir 创建文件夹
-func MakeDir(dir string) error {
-	if !PathIsExisted(dir) {
-		return os.MkdirAll(dir, 0o777)
-	}
-	return nil
+	info, err := os.Stat(name)
+	return err == nil && info.IsDir()
 }
 
 func Decompress(from, to string) error {
-	switch filepath.Ext(from) {
-	case ".zip":
-		return UnZip(from, to)
-	default:
-		return DecompressTar(from, to)
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		return err
 	}
+	root, err := os.OpenRoot(to)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if filepath.Ext(from) == ".zip" {
+		return extractZip(from, root)
+	}
+	return extractTar(from, root)
 }
 
-func DecompressTar(from, to string) error {
-	fr, err := os.Open(from)
+func extractTar(from string, root *os.Root) error {
+	f, err := os.Open(from)
 	if err != nil {
 		return err
 	}
-	defer fr.Close()
-
-	// gzip read
-	gr, err := gzip.NewReader(fr)
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return err
 	}
-	defer gr.Close()
-
-	// tar read
-	tr := tar.NewReader(gr)
-	// 读取文件
+	defer func() { _ = gz.Close() }()
+	archive := tar.NewReader(gz)
 	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
+		h, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if h.FileInfo().IsDir() {
-			err = MakeDir(filepath.Join(to, h.Name))
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		// 打开文件
-		fw, err := createFile(filepath.Join(to, h.Name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o755)
-		if err != nil {
+		if err := extractEntry(root, h.Name, h.FileInfo().Mode(), archive); err != nil {
 			return err
 		}
-		// fw.Chmod(0755)
-		// 写文件
-		_, err = io.Copy(fw, tr)
-		if err != nil {
-			fw.Close()
-			return err
-		}
-		//
-		fw.Close()
+	}
+}
 
+func extractZip(from string, root *os.Root) error {
+	archive, err := zip.OpenReader(from)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = archive.Close() }()
+	for _, file := range archive.File {
+		if err := extractZipEntry(root, file); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func UnZip(from, to string) error {
-	zr, err := zip.OpenReader(from)
+func extractZipEntry(root *os.Root, file *zip.File) error {
+	mode := file.Mode()
+	if mode.IsDir() {
+		return extractEntry(root, file.Name, mode, nil)
+	}
+	r, err := file.Open()
 	if err != nil {
 		return err
 	}
-
-	defer zr.Close()
-
-	// 读取文件
-	for _, file := range zr.File {
-		if file.FileInfo().IsDir() {
-			err = MakeDir(filepath.Join(to, file.Name))
-			if err != nil {
-				return err
-			}
-			continue
-		}
-
-		if err = copyFile(file, filepath.Join(to, file.Name)); err != nil {
-			return err
-		}
-
-	}
-	return nil
+	defer func() { _ = r.Close() }()
+	return extractEntry(root, file.Name, mode, r)
 }
 
-func copyFile(from *zip.File, to string) error {
-	inFile, err := from.Open()
+func extractEntry(root *os.Root, name string, mode os.FileMode, r io.Reader) error {
+	entry := strings.TrimSuffix(name, "/")
+	if entry == "." && mode.IsDir() {
+		return nil
+	}
+	rel, err := filepath.Localize(strings.TrimPrefix(entry, "./"))
+	if err != nil {
+		return fmt.Errorf("invalid archive path %q: %w", name, err)
+	}
+	if mode.IsDir() {
+		return root.MkdirAll(rel, 0o755)
+	}
+	if !mode.IsRegular() {
+		return fmt.Errorf("unsupported archive entry %q (%v)", name, mode)
+	}
+	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		return err
+	}
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
 	if err != nil {
 		return err
 	}
-	defer inFile.Close()
-	// 打开文件
-	fw, err := createFile(to, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	defer fw.Close()
-	_, err = io.Copy(fw, inFile)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func createFile(name string, flag int, perm os.FileMode) (*os.File, error) {
-	dir, _ := filepath.Split(name)
-
-	err := MakeDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	return os.OpenFile(name, flag, perm)
+	_, copyErr := io.Copy(f, r)
+	return errors.Join(copyErr, f.Close())
 }

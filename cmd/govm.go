@@ -1,171 +1,164 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/briandowns/spinner"
 	"github.com/google/go-github/v66/github"
 
+	"github.com/serious-snow/govm/internal/state"
 	"github.com/serious-snow/govm/pkg/utils/httpc"
 	"github.com/serious-snow/govm/pkg/utils/path"
 	"github.com/serious-snow/govm/pkg/version"
 )
 
-var gitClient = github.NewClient(nil)
-
-const (
-	GitUser = "serious-snow"
-	GitRepo = "govm"
-)
-
-func checkGovmUpdate(ctx context.Context) {
-	if Version == "dev" {
-		return
-	}
-
-	Println("正在拉取 govm 最新版本... ")
-
-	spin := spinner.New(spinner.CharSets[14], time.Millisecond*100)
-	spin.Start()
-
-	release, _, err := gitClient.Repositories.GetLatestRelease(ctx, GitUser, GitRepo)
+func (a *application) latestGovm(ctx context.Context) (*github.RepositoryRelease, *github.ReleaseAsset, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	release, _, err := a.gitClient.Repositories.GetLatestRelease(ctx, "serious-snow", "govm")
 	if err != nil {
-		spin.Stop()
-		Printf("govm 检查更新失败:%s\n", err)
-		return
+		return nil, nil, err
 	}
-	spin.Stop()
-
-	sys := fmt.Sprintf("%s_%s", runtime.GOOS, runtime.GOARCH)
-	var asset *github.ReleaseAsset
-	for _, v := range release.Assets {
-		if strings.Contains(v.GetName(), sys) {
-			asset = v
-			break
-		}
-	}
-	if asset == nil {
-		Printf("govm 已是最新版本\n\n")
-		return
-	}
-
-	remoteVersion.Govm = GovmVersionInfo{
-		Version: release.GetTagName(),
-		Size:    asset.GetSize(),
-	}
-
-	if err := saveLocalRemoteVersion(); err != nil {
-		Println("保存版本信息失败：", err)
-		return
-	}
-	lastVersion := version.New(release.GetTagName())
-	currentVersion := version.New(Version)
-	if version.Equal(*lastVersion, *currentVersion) {
-		Printf("govm 已是最新版本\n\n")
-		return
-	}
-
-	Printf("govm 发现新版本：%s，升级命令：%s\n\n", release.GetTagName(), getCmdLine("upgrade govm"))
-}
-
-func upgradeGOVM(ctx context.Context) {
-	if Version == "dev" {
-		return
-	}
-
-	Println("正在检查 govm 最新版本")
-
-	release, _, err := gitClient.Repositories.GetLatestRelease(ctx, GitUser, GitRepo)
-	if err != nil {
-		Println("govm 检查更新失败:", err)
-		return
-	}
-	lastVersion := version.New(release.GetTagName())
-	currentVersion := version.New(Version)
-	if version.Equal(*lastVersion, *currentVersion) {
-		Println("govm 已是最新版本")
-		return
-	}
-
-	Printf("正在升级 govm %s --> %s\n", Version, release.GetTagName())
-
-	sys := fmt.Sprintf("%s_%s", runtime.GOOS, runtime.GOARCH)
-	var asset *github.ReleaseAsset
-	for _, v := range release.Assets {
-		if strings.Contains(v.GetName(), sys) {
-			asset = v
-			break
-		}
-	}
-	if asset == nil {
-		Println("govm 升级包未找到", sys)
-		return
-	}
-
-	tempDir, err := os.MkdirTemp("", "govm")
-	if err != nil {
-		Println("govm 下载失败", err)
-		return
-	}
-	defer os.RemoveAll(tempDir)
-
-	// 使用临时目录而不是全局/tmp目录，提高安全性
-	tempFileName := filepath.Join(tempDir, asset.GetName())
-
-	fd, fp := filepath.Split(tempFileName)
-
-	Println("下载:", asset.GetBrowserDownloadURL(), "-->", tempFileName)
-	if err := httpc.Download(asset.GetBrowserDownloadURL(), fd, fp, ""); err != nil {
-		Println("govm 下载失败：", err)
-		return
-	}
-
-	if err := path.Decompress(tempFileName, tempDir); err != nil {
-		Println("govm 解压失败：", err)
-		return
-	}
-
-	binFile := "govm"
+	suffix := ".tar.gz"
 	if runtime.GOOS == "windows" {
-		binFile += ".exe"
+		suffix = ".zip"
 	}
-
-	// 使用临时目录而不是os.Args[0] + ".new"，避免路径问题
-	tempFile := filepath.Join(tempDir, binFile+".new")
-	execFile := filepath.Join(tempDir, binFile)
-	err = os.Rename(execFile, tempFile)
-	if err != nil {
-		Println("govm 升级失败：", err)
-		return
+	want := "govm_" + runtime.GOOS + "_" + runtime.GOARCH + suffix
+	for _, asset := range release.Assets {
+		if asset.GetName() == want {
+			return release, asset, nil
+		}
 	}
-
-	if err := os.Chmod(tempFile, os.ModePerm); err != nil {
-		Println("govm 设置权限失败：", err)
-		return
-	}
-	err = replaceExecutable(tempFile, getExecutable())
-	if err != nil {
-		Println("govm 升级失败：", err)
-		return
-	}
-
-	Println("govm 升级成功")
+	return nil, nil, fmt.Errorf("release asset %s not found", want)
 }
 
-func getExecutable() string {
-	ex, err := os.Executable()
-	if err != nil {
-		return os.Args[0]
+func (a *application) checkGovmUpdate(ctx context.Context) {
+	if Version == "dev" {
+		return
 	}
-	ev, err := filepath.EvalSymlinks(ex)
+	release, asset, err := a.latestGovm(ctx)
 	if err != nil {
-		return ex
+		a.Errorf("govm 检查更新失败: %v\n", err)
+		return
 	}
-	return ev
+	tag := release.GetTagName()
+	a.remoteVersion.Govm = state.GovmRelease{Version: tag, Size: asset.GetSize()}
+	if version.New(tag).Greater(*version.New(Version)) {
+		a.Printf("govm 发现新版本：%s，升级命令：%s\n", tag, a.getCmdLine("upgrade", "govm"))
+	}
+}
+
+func (a *application) upgradeGOVM(ctx context.Context) error {
+	if Version == "dev" {
+		return errors.New("development builds cannot self-upgrade")
+	}
+	release, asset, err := a.latestGovm(ctx)
+	if err != nil {
+		return err
+	}
+	tag := release.GetTagName()
+	if !version.New(tag).Greater(*version.New(Version)) {
+		a.Println("govm 已是最新版本")
+		return nil
+	}
+	checksum, err := releaseChecksum(ctx, release, asset.GetName())
+	if err != nil {
+		return fmt.Errorf("verify govm release %s: %w", tag, err)
+	}
+	tempDir, err := os.MkdirTemp("", "govm-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+	archive := filepath.Join(tempDir, asset.GetName())
+	a.Printf("正在升级 govm %s --> %s\n", Version, tag)
+	if err := httpc.Download(ctx, asset.GetBrowserDownloadURL(), archive, checksum); err != nil {
+		return err
+	}
+	if err := path.Decompress(archive, tempDir); err != nil {
+		return err
+	}
+	bin := "govm"
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil {
+		return err
+	}
+	source := filepath.Join(tempDir, bin)
+	if err := publishExecutable(source, current); err != nil {
+		return err
+	}
+	if err := updateShim(source, a.shimPath()); err != nil {
+		return fmt.Errorf("govm 已升级，Go 代理更新失败，请运行 govm setup：%w", err)
+	}
+	a.Println("govm 升级成功")
+	return nil
+}
+
+func releaseChecksum(ctx context.Context, release *github.RepositoryRelease, name string) (string, error) {
+	for _, asset := range release.Assets {
+		if asset.GetName() != "checksums.txt" {
+			continue
+		}
+		body, err := httpc.Open(ctx, asset.GetBrowserDownloadURL())
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = body.Close() }()
+		return archiveChecksum(body, name)
+	}
+	return "", errors.New("release is missing checksums.txt")
+}
+
+func archiveChecksum(r io.Reader, name string) (string, error) {
+	scanner := bufio.NewScanner(io.LimitReader(r, 1<<20))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 2 || fields[1] != name {
+			continue
+		}
+		sum, err := hex.DecodeString(fields[0])
+		if err != nil || len(sum) != sha256.Size {
+			return "", fmt.Errorf("invalid SHA-256 for %s", name)
+		}
+		return hex.EncodeToString(sum), nil
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("checksum for %s not found", name)
+}
+
+func publishExecutable(source, current string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	f, err := os.CreateTemp(filepath.Dir(current), ".govm-upgrade-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, copyErr := io.Copy(f, in)
+	if err := errors.Join(copyErr, f.Chmod(0o755), f.Close()); err != nil {
+		return err
+	}
+	return replaceExecutable(f.Name(), current)
 }

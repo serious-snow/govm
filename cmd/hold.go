@@ -1,47 +1,51 @@
 package cmd
 
 import (
+	"context"
+	"fmt"
+	"slices"
+
 	"github.com/urfave/cli/v3"
 )
 
-func holdCommand() *cli.Command {
+func (a *application) holdCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "hold",
 		Usage:     "Place a version on hold",
-		UsageText: getCmdLine("hold", "<version>"),
-		Action: func(c *cli.Context) error {
-			v := c.Args().Get(0)
+		UsageText: a.getCmdLine("hold", "<version>"),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			v := trimVersion(c.Args().First())
 			if v == "" {
 				return cli.ShowSubcommandHelp(c)
 			}
-			hold(v)
-			return nil
+			return a.store.ChangeHolds(ctx, func(holds []string) ([]string, error) {
+				if slices.Contains(holds, v) {
+					return holds, nil
+				}
+				if _, exists, err := a.store.Inspect(v); err != nil {
+					return nil, err
+				} else if !exists {
+					return nil, fmt.Errorf("未安装 Go %s", v)
+				}
+				return append(holds, v), nil
+			})
 		},
 	}
 }
 
-func hold(v string) {
-	v = trimVersion(v)
-	if isHold(v) {
-		return
+func (a *application) unholdCommand() *cli.Command {
+	return &cli.Command{
+		Name:      "unhold",
+		Usage:     "Remove a version hold",
+		UsageText: a.getCmdLine("unhold", "<version>"),
+		Action: func(ctx context.Context, c *cli.Command) error {
+			v := trimVersion(c.Args().First())
+			if v == "" {
+				return cli.ShowSubcommandHelp(c)
+			}
+			return a.store.ChangeHolds(ctx, func(holds []string) ([]string, error) {
+				return slices.DeleteFunc(holds, func(held string) bool { return held == v }), nil
+			})
+		},
 	}
-	if !isInInstall(v) {
-		printError("该版本未安装")
-		return
-	}
-
-	holdVersions = append(holdVersions, v)
-
-	if err := saveLocalHoldVersion(); err != nil {
-		printError("保存hold版本失败：" + err.Error())
-	}
-}
-
-func isHold(v string) bool {
-	for _, version := range holdVersions {
-		if v == version {
-			return true
-		}
-	}
-	return false
 }

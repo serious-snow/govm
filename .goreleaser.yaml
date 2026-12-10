@@ -1,44 +1,36 @@
-# This is an example .goreleaser.yml file with some sensible defaults.
-# Make sure to check the documentation at https://goreleaser.com
-before:
-  hooks:
-    # You may remove this if you don't use go modules.
-    - go mod tidy
-    # you may remove this if you don't need go generate
-    - go generate ./...
+version: 2
+
+project_name: govm
+
 builds:
-  - env:
+  - main: ./cmds/govm
+    binary: govm
+    env:
       - CGO_ENABLED=0
-    goos:
-      - linux
-      - windows
-      - darwin
-    main: ./cmds/govm
-    flags:
-      - -trimpath
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64, "386"]
+    ignore:
+      - goos: darwin
+        goarch: "386"
+    flags: [-trimpath]
     ldflags:
       - -s -w -X github.com/serious-snow/govm/cmd.Version=v{{.Version}}
+
 archives:
-  - format: tar.gz
-    # this name template makes the OS and Arch compatible with the results of uname.
-    name_template: >-
-      {{.ProjectName}}_{{.Os}}_{{.Arch}}
-    # use zip for windows archives
+  - name_template: '{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}'
+    formats: [tar.gz]
     format_overrides:
-    - goos: windows
-      format: zip
+      - goos: windows
+        formats: [zip]
+    files: [README.md]
+
 checksum:
-  name_template: 'checksums.txt'
+  name_template: checksums.txt
+
 snapshot:
-  name_template: "{{ incpatch .Version }}-next"
+  version_template: '{{ incpatch .Version }}-next'
+
 changelog:
   sort: asc
   filters:
-    exclude:
-      - '^docs:'
-      - '^test:'
-
-# The lines beneath this are called `modelines`. See `:help modeline`
-# Feel free to remove those if you don't want/use them.
-# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+    exclude: ['^docs:', '^test:']

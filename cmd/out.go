@@ -1,29 +1,14 @@
 package cmd
 
-import (
-	"fmt"
-)
+import "fmt"
 
-func Println(a ...any) {
-	_, _ = fmt.Fprintln(app.Writer, a...)
+func (a *application) Println(args ...any) { _, _ = fmt.Fprintln(a.stdout, args...) }
+func (a *application) ErrorLn(args ...any) { _, _ = fmt.Fprintln(a.stderr, args...) }
+
+func (a *application) Printf(format string, args ...any) {
+	_, _ = fmt.Fprintf(a.stdout, format, args...)
 }
 
-func Printf(format string, a ...any) {
-	_, _ = fmt.Fprintf(app.Writer, format, a...)
-}
-
-func Print(a ...any) {
-	_, _ = fmt.Fprint(app.Writer, a...)
-}
-
-func ErrorLn(a ...any) {
-	_, _ = fmt.Fprintln(app.ErrWriter, a...)
-}
-
-func Errorf(format string, a ...any) {
-	_, _ = fmt.Fprintf(app.ErrWriter, format, a...)
-}
-
-func Error(a ...any) {
-	_, _ = fmt.Fprint(app.ErrWriter, a...)
+func (a *application) Errorf(format string, args ...any) {
+	_, _ = fmt.Fprintf(a.stderr, format, args...)
 }

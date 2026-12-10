@@ -13,7 +13,7 @@ func CheckSha256(fileName, sha256v string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	_, err = io.Copy(sha, f)
 	if err != nil {

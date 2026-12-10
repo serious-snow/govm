@@ -1,55 +1,39 @@
 package cmd
 
 import (
-	"os"
+	"context"
+	"fmt"
 	"path/filepath"
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/serious-snow/govm/pkg/utils/path"
+	"github.com/serious-snow/govm/internal/toolchain"
 )
 
-func useCommand() *cli.Command {
+func (a *application) useCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "use",
 		Aliases:   []string{"u"},
-		Usage:     "Active a <version>",
-		UsageText: getCmdLine("use", "<version>"),
-		Action: func(c *cli.Context) error {
-			v := c.Args().Get(0)
-			if v == "" {
+		Usage:     "Activate a <version>",
+		UsageText: a.getCmdLine("use", "<version>"),
+		Action: func(_ context.Context, c *cli.Command) error {
+			requested := trimVersion(c.Args().First())
+			if requested == "" {
 				return cli.ShowSubcommandHelp(c)
 			}
-			useVersion(v)
-			return nil
+			return a.useVersion(requested)
 		},
 	}
 }
 
-func useVersion(version string) {
-	version = trimVersion(version)
-
-	if !isInInstall(version) {
-		suggest := suggestVersion(version, ActionUse)
-		if suggest == "" {
-			printError("该版本未安装，请先安装，执行：")
-			printCmdLine("install", version)
-			return
-		}
-		version = suggest
-	}
-	goRoot := filepath.Join(conf.InstallPath, version, "go")
-	if !path.PathIsExisted(goRoot) {
-		printError("go 文件夹不存在，请重新安装")
-		return
-	}
-
-	if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
-		printError("删除旧软连接失败：" + err.Error())
-		return
-	}
-	err := Symlink(goRoot, linkPath)
+func (a *application) useVersion(requested string) error {
+	selected, err := a.resolveInstalledVersion(requested)
 	if err != nil {
-		printError("创建软连接失败：" + err.Error())
+		return err
 	}
+	if selected == "" {
+		return fmt.Errorf("未安装 Go %s，请执行：%s", requested, a.getCmdLine("install", requested))
+	}
+	goRoot := filepath.Join(a.store.InstallPath, selected, "go")
+	return toolchain.Activate(a.store.LinkPath, goRoot)
 }

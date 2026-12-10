@@ -1,0 +1,154 @@
+package cmd
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/serious-snow/govm/config"
+	"github.com/serious-snow/govm/internal/toolchain"
+)
+
+func projectConfig(t *testing.T, dir, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, ".govm.yaml"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectInstallPrefersLocalAndExplicitSelectorRefreshes(t *testing.T) {
+	a, root, out := setupApplication(t)
+	project := t.TempDir()
+	projectConfig(t, project, "go: go1.27\n")
+	subdir := filepath.Join(project, "nested")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subdir)
+
+	const latest = "1.27.5"
+	payload := testGoZip(t, latest)
+	filename := "go" + latest + ".zip"
+	var catalogRequests, downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			catalogRequests.Add(1)
+			_ = json.NewEncoder(w).Encode([]struct{ Files []map[string]string }{{Files: []map[string]string{{
+				"filename": filename, "version": "go" + latest, "kind": "archive",
+				"os": runtime.GOOS, "arch": runtime.GOARCH, "sha256": fmt.Sprintf("%x", sha256.Sum256(payload)),
+			}}}})
+		case "/" + filename:
+			downloads.Add(1)
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	a.downloadURL = server.URL + "/"
+	fakeInstall(t, root, "1.27.0")
+	fakeInstall(t, root, "1.27.1")
+	broken := fakeInstall(t, root, "1.27.4")
+	if err := os.Remove(filepath.Join(broken, "VERSION")); err != nil {
+		t.Fatal(err)
+	}
+	fakeInstall(t, root, "1.27.6rc1")
+	if err := runTestCLI(t, a, "install"); err != nil {
+		t.Fatal(err)
+	}
+	if catalogRequests.Load() != 0 || downloads.Load() != 0 || !strings.Contains(out.String(), "1.27.1") {
+		t.Fatalf("project should reuse 1.27.1 offline: %q; catalog requests %d, downloads %d", out, catalogRequests.Load(), downloads.Load())
+	}
+	projectConfig(t, subdir, "invalid: config\n")
+	if err := runTestCLI(t, a, "install", "1.27"); err != nil {
+		t.Fatal(err)
+	}
+	if catalogRequests.Load() != 1 || downloads.Load() != 1 {
+		t.Fatalf("explicit selector should refresh and install %s: catalog requests %d, downloads %d", latest, catalogRequests.Load(), downloads.Load())
+	}
+	if err := runTestCLI(t, a, "install"); err == nil || !strings.Contains(err.Error(), filepath.Join(subdir, ".govm.yaml")) {
+		t.Fatalf("expected nearest invalid configuration error, got %v", err)
+	}
+}
+
+func TestProjectInstallRefreshesIfNoUsableLocalMatch(t *testing.T) {
+	a, root, _ := setupApplication(t)
+	project := t.TempDir()
+	t.Chdir(project)
+	fakeInstall(t, root, "1.27.0")
+	fakeInstall(t, root, "1.28rc1")
+	broken := fakeInstall(t, root, "1.28.1")
+	if err := os.Remove(filepath.Join(broken, "VERSION")); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	a.downloadURL = server.URL + "/"
+	for _, cfg := range []string{"go: go1.28\n", "go: go1.27.3\n"} {
+		projectConfig(t, project, cfg)
+		if err := runTestCLI(t, a, "install"); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("configuration %q without matching local version: expected catalogue error, got %v", cfg, err)
+		}
+	}
+}
+
+func TestShimProjectSelectionAndMissingVersion(t *testing.T) {
+	a, root, _ := setupApplication(t)
+	if err := a.load(); err != nil {
+		t.Fatal(err)
+	}
+	fakeInstall(t, root, "1.27.0")
+	fakeInstall(t, root, "1.27.3")
+	fakeInstall(t, root, "1.27.4rc1")
+	project := t.TempDir()
+	subdir := filepath.Join(project, "nested")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subdir)
+	projectConfig(t, project, "go: \"1.27\"\n")
+	projectConfig(t, subdir, "go: go1.27.0\n")
+	for _, tt := range []struct{ dir, want string }{{subdir, "1.27.0"}, {project, "1.27.3"}} {
+		t.Chdir(tt.dir)
+		cfg, err := config.FindProject()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := a.shimVersion(cfg); got != tt.want || err != nil {
+			t.Errorf("shim selection in %s = %q, %v, want %s", tt.dir, got, err, tt.want)
+		}
+	}
+	if _, err := a.shimVersion(config.Project{Path: ".govm.yaml", Version: "1.27.1"}); err == nil || !strings.Contains(err.Error(), "govm install") {
+		t.Fatalf("expected missing version hint, got %v", err)
+	}
+}
+
+func TestInstallShimCanRefresh(t *testing.T) {
+	dir := t.TempDir()
+	shim := filepath.Join(dir, toolchain.GoExecutable())
+	for _, want := range []string{"first govm binary", "updated govm binary"} {
+		source := filepath.Join(t.TempDir(), "govm")
+		if err := os.WriteFile(source, []byte(want), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := installShim(source, shim); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := os.ReadFile(shim); string(got) != want || err != nil {
+			t.Fatalf("installed shim = %q, %v, want %q", got, err, want)
+		}
+	}
+}

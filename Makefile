@@ -1,18 +1,22 @@
-.PHONY: build
-build:
-	go build -ldflags "-s -w" -trimpath -o ./ ./cmds/govm/
+.PHONY: build test lint fmt check release-check
 
-.PHONY: test
-# 运行测试
+VERSION ?= dev
+TOOL_RUN ?= mise exec --
+
+build:
+	go build -trimpath -ldflags "-s -w -X github.com/serious-snow/govm/cmd.Version=$(VERSION)" -o ./ ./cmds/govm/
+
 test:
 	go test ./...
 
-.PHONY: lint
-# 代码检查
 lint:
-	mise x golangci-lint@2.6.2 -- golangci-lint run -v --timeout=10m  --allow-parallel-runners
+	$(TOOL_RUN) golangci-lint run
 
-.PHONY: fmt
-# 代码格式化
 fmt:
-	mise x golangci-lint@2.6.2 -- golangci-lint fmt
+	$(TOOL_RUN) golangci-lint fmt
+
+check: test lint
+	go mod tidy -diff
+
+release-check:
+	$(TOOL_RUN) goreleaser check
