@@ -4,7 +4,29 @@ govm 是 Go 版本管理器，可以安装多个 Go 工具链、切换本机默�
 
 ## 安装 govm
 
-下载与你的系统和架构对应的压缩包，用同一版本的 `checksums.txt` 校验 SHA-256，解压后将 `govm`（Windows 上是 `govm.exe`）放到 `PATH` 中。[GitHub Releases](https://github.com/serious-snow/govm/releases)
+快捷安装会下载对应平台的最新稳定发布包，验证 SHA-256 后将 govm 安装到 `~/.govm/bin`（设置了 `GOVM_HOME` 时使用该目录下的 `bin`）。安装只需要当前用户权限，机器上可以没有 Go。
+
+### macOS / Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/serious-snow/govm/main/scripts/install.sh -o govm-install.sh &&
+  sh govm-install.sh &&
+  "${GOVM_HOME:-$HOME/.govm}/bin/govm" setup
+```
+
+### Windows PowerShell
+
+```powershell
+irm https://raw.githubusercontent.com/serious-snow/govm/main/scripts/install.ps1 | iex
+$govmRoot = if ($env:GOVM_HOME) { $env:GOVM_HOME } else { Join-Path $env:USERPROFILE '.govm' }
+& (Join-Path $govmRoot 'bin\govm.exe') setup
+```
+
+如果 Go 代理尚未生效，安装脚本会输出一条可复制的 `setup` 命令。运行 `setup` 后重新打开终端，再用 `govm --version` 确认安装。
+
+### 手动安装
+
+下载系统和架构对应的压缩包，用同一版本的 `checksums.txt` 校验 SHA-256，解压后将 `govm`（Windows 上是 `govm.exe`）放到 `PATH` 中。[GitHub Releases](https://github.com/serious-snow/govm/releases)
 
 如果已有 Go 1.26.0 或更新版本，也可以从源码安装。
 
@@ -22,7 +44,7 @@ govm use 1.26
 govm setup
 ```
 
-重新打开终端后，运行 `go version` 确认版本。`govm use` 设置全局默认版本。`govm setup` 安装 Go 代理并配置 PATH，通常只需执行一次。Windows 上 `govm use` 创建符号链接需要开启开发人员模式，或在管理员终端运行。
+重新打开终端后，运行 `go version` 确认版本。`govm use` 设置全局默认版本，在交互终端里检测到 Go 代理尚未生效时会提示运行 `govm setup`。`govm setup` 安装 Go 代理并配置 PATH，通常只需执行一次。Windows 上 `govm use` 创建符号链接需要开启开发人员模式，或在管理员终端运行。
 
 ## 项目 Go 版本
 

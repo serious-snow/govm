@@ -21,7 +21,13 @@ func (a *application) useCommand() *cli.Command {
 			if requested == "" {
 				return cli.ShowSubcommandHelp(c)
 			}
-			return a.useVersion(requested)
+			if err := a.useVersion(requested); err != nil {
+				return err
+			}
+			if a.getenv("CI") == "" && isTerminal(a.stdin) && isTerminal(a.stdout) && isTerminal(a.stderr) && !a.shimOnPath() {
+				a.Errorf("默认 Go 版本已设置。运行 %s，让 go 命令使用 govm 选定的版本。\n", a.getCmdLine("setup"))
+			}
+			return nil
 		},
 	}
 }

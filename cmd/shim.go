@@ -19,6 +19,11 @@ func (a *application) shimPath() string {
 	return filepath.Join(a.store.BinPath, toolchain.GoExecutable())
 }
 
+func (a *application) shimOnPath() bool {
+	first, err := exec.LookPath(toolchain.GoExecutable())
+	return err == nil && pathEqual(first, a.shimPath())
+}
+
 func (a *application) setupCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "setup",
@@ -40,7 +45,7 @@ func (a *application) setupCommand() *cli.Command {
 				return fmt.Errorf("install %s: %w", shim, err)
 			}
 			a.Printf("已安装 Go 代理 %s\n", shim)
-			if first, err := exec.LookPath(toolchain.GoExecutable()); err == nil && pathEqual(first, shim) {
+			if a.shimOnPath() {
 				return nil
 			}
 			return a.setEnv(a.store.BinPath)
