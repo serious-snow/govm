@@ -19,43 +19,57 @@ type Project struct {
 	Version string
 }
 
-const projectFilename = ".govm.yaml"
+const (
+	projectFilename = ".govm.yaml"
+	goModSelector   = "go.mod"
+)
 
-// ProjectVersionFromGoMod reads the Go version declared in the working directory's go.mod.
-func ProjectVersionFromGoMod() (string, error) {
-	data, err := os.ReadFile("go.mod")
+func projectVersionFromGoMod(name string) (string, error) {
+	data, err := os.ReadFile(name)
 	if err != nil {
-		return "", fmt.Errorf("pass an explicit version to govm init: %w", err)
+		return "", err
 	}
-	mod, err := modfile.Parse("go.mod", data, nil)
+	mod, err := modfile.Parse(name, data, nil)
 	if err != nil {
 		return "", err
 	}
 	if mod.Go == nil {
-		return "", errors.New("go.mod has no go directive; pass a version to govm init")
+		return "", fmt.Errorf("%s has no go directive", name)
 	}
 	selected := mod.Go.Version
 	if strings.Count(selected, ".") == 2 {
 		selected = strings.TrimSuffix(selected, ".0")
 	}
+	selected, err = parseProjectVersion(selected)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
 	return selected, nil
 }
 
-// InitProject creates a project configuration in the working directory.
+// InitProject creates a project configuration in the working directory. An empty version follows go.mod.
 func InitProject(rawVersion string) (string, error) {
-	selected, err := parseProjectVersion(rawVersion)
-	if err != nil {
-		return "", err
-	}
 	name, err := filepath.Abs(projectFilename)
 	if err != nil {
 		return "", err
+	}
+	selector := goModSelector
+	if rawVersion == "" {
+		if _, err := projectVersionFromGoMod(filepath.Join(filepath.Dir(name), goModSelector)); err != nil {
+			return "", fmt.Errorf("pass an explicit version to govm init: %w", err)
+		}
+	} else {
+		selected, err := parseProjectVersion(rawVersion)
+		if err != nil {
+			return "", err
+		}
+		selector = fmt.Sprintf("%q", "go"+selected)
 	}
 	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return "", err
 	}
-	_, err = fmt.Fprintf(file, "go: %q\n", "go"+selected)
+	_, err = fmt.Fprintf(file, "go: %s\n", selector)
 	if err := errors.Join(err, file.Close()); err != nil {
 		return "", errors.Join(err, os.Remove(name))
 	}
@@ -113,6 +127,9 @@ func readProjectVersion(name string) (string, error) {
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return "", errors.New("expected a single YAML document")
+	}
+	if strings.TrimSpace(cfg.Go) == goModSelector {
+		return projectVersionFromGoMod(filepath.Join(filepath.Dir(name), goModSelector))
 	}
 	return parseProjectVersion(cfg.Go)
 }

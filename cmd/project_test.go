@@ -24,6 +24,13 @@ func projectConfig(t *testing.T, dir, contents string) {
 	}
 }
 
+func projectGoMod(t *testing.T, dir, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInitFromGoMod(t *testing.T) {
 	for _, tt := range []struct{ directive, want string }{
 		{"1.26", "1.26"}, {"1.26.0", "1.26"}, {"1.26.1", "1.26.1"},
@@ -33,11 +40,16 @@ func TestInitFromGoMod(t *testing.T) {
 			project := t.TempDir()
 			t.Chdir(project)
 			gomod := fmt.Sprintf("module example.com/app\n\ngo %s // minimum version\n\ntoolchain go1.27.3\n", tt.directive)
-			if err := os.WriteFile("go.mod", []byte(gomod), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			projectGoMod(t, project, gomod)
 			if err := runTestCLI(t, a, "init"); err != nil {
 				t.Fatal(err)
+			}
+			if err := runTestCLI(t, a, "init", "1.27.3"); err == nil {
+				t.Fatal("init overwrote an existing project configuration")
+			}
+			data, err := os.ReadFile(".govm.yaml")
+			if err != nil || string(data) != "go: go.mod\n" {
+				t.Fatalf("project configuration = %q, %v, want go: go.mod", data, err)
 			}
 			cfg, err := config.FindProject()
 			if err != nil || cfg.Version != tt.want {
@@ -50,14 +62,42 @@ func TestInitFromGoMod(t *testing.T) {
 	}
 }
 
+func TestInitRequiresValidGoModOrExplicitVersion(t *testing.T) {
+	for _, tt := range []struct{ name, contents string }{
+		{"missing file", ""},
+		{"missing directive", "module example.com/app\n"},
+		{"invalid directive", "module example.com/app\n\ngo invalid\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _, _ := setupApplication(t)
+			project := t.TempDir()
+			t.Chdir(project)
+			if tt.contents != "" {
+				projectGoMod(t, project, tt.contents)
+			}
+			if err := runTestCLI(t, a, "init"); err == nil || !strings.Contains(err.Error(), "pass an explicit version") || !strings.Contains(err.Error(), "go.mod") {
+				t.Fatalf("init error = %v, want go.mod path and explicit version hint", err)
+			}
+			if err := runTestCLI(t, a, "init", "1.26.12"); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.FindProject()
+			if err != nil || cfg.Version != "1.26.12" {
+				t.Fatalf("explicit project version = %q, %v, want 1.26.12", cfg.Version, err)
+			}
+		})
+	}
+}
+
 func TestProjectInstallPrefersLocalAndExplicitSelectorRefreshes(t *testing.T) {
 	a, root, out := setupApplication(t)
 	project := t.TempDir()
-	projectConfig(t, project, "go: go1.27\n")
+	projectConfig(t, project, "go: go.mod\n")
 	subdir := filepath.Join(project, "nested")
 	if err := os.Mkdir(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	projectGoMod(t, subdir, "module example.com/other\n\ngo 1.28.0\n")
 	t.Chdir(subdir)
 
 	const latest = "1.27.5"
@@ -83,16 +123,21 @@ func TestProjectInstallPrefersLocalAndExplicitSelectorRefreshes(t *testing.T) {
 	a.downloadURL = server.URL + "/"
 	fakeInstall(t, root, "1.27.0")
 	fakeInstall(t, root, "1.27.1")
+	fakeInstall(t, root, "1.27.2")
 	broken := fakeInstall(t, root, "1.27.4")
 	if err := os.Remove(filepath.Join(broken, "VERSION")); err != nil {
 		t.Fatal(err)
 	}
 	fakeInstall(t, root, "1.27.6rc1")
-	if err := runTestCLI(t, a, "install"); err != nil {
-		t.Fatal(err)
-	}
-	if catalogRequests.Load() != 0 || downloads.Load() != 0 || !strings.Contains(out.String(), "1.27.1") {
-		t.Fatalf("project should reuse 1.27.1 offline: %q; catalog requests %d, downloads %d", out, catalogRequests.Load(), downloads.Load())
+	for _, tt := range []struct{ directive, want string }{{"1.27.0", "1.27.2"}, {"1.27.1", "1.27.1"}} {
+		projectGoMod(t, project, "module example.com/app\n\ngo "+tt.directive+"\n")
+		out.Reset()
+		if err := runTestCLI(t, a, "install"); err != nil {
+			t.Fatal(err)
+		}
+		if catalogRequests.Load() != 0 || downloads.Load() != 0 || !strings.Contains(out.String(), tt.want) {
+			t.Fatalf("project should reuse %s offline: %q; catalog requests %d, downloads %d", tt.want, out, catalogRequests.Load(), downloads.Load())
+		}
 	}
 	projectConfig(t, subdir, "invalid: config\n")
 	if err := runTestCLI(t, a, "install", "1.27"); err != nil {
@@ -143,7 +188,8 @@ func TestShimProjectSelectionAndMissingVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(subdir)
-	projectConfig(t, project, "go: \"1.27\"\n")
+	projectConfig(t, project, "go: go.mod\n")
+	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.0\n")
 	projectConfig(t, subdir, "go: go1.27.0\n")
 	for _, tt := range []struct{ dir, want string }{{subdir, "1.27.0"}, {project, "1.27.3"}} {
 		t.Chdir(tt.dir)
