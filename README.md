@@ -1,5 +1,7 @@
 # govm
 
+**简体中文** | [English](README.en.md)
+
 govm 是 Go 版本管理器，可以安装多个 Go 工具链、切换本机默认版本，并让 `go` 按项目选择版本。支持 Linux、macOS 和 Windows。
 
 ## 安装 govm
@@ -95,7 +97,7 @@ $env:Path = "$env:USERPROFILE\.govm\bin;$env:Path"
 
 `govm list --installed` 检查 `bin/go`（Windows 为 `bin/go.exe`）和 `VERSION`。缺少文件或版本不匹配的目录显示为 `broken`，可以用 `govm install <版本>` 修复。`--json` 可与列表筛选选项组合使用。标准输出只包含 JSON 数组，空列表输出 `[]`，诊断消息写入标准错误。每项包含 `version`、`installed`、`active`、`held` 和 `status`，适用时附带 `problem` 或 `upgradeTo`。
 
-`govm current` 使用与 Go 代理相同的选择规则。`--json` 输出一个对象，包含 `version`、`executable`、`source` 和 `sourcePath`。`source` 为 `project`（项目直接指定版本）、`go.mod`（跟随模块的 `go` 指令）或 `global`（全局默认版本），`sourcePath` 是对应的配置文件或默认版本符号链接。如果选中的工具链不可用，命令返回非零退出码并在标准错误给出提示。
+`govm current` 使用与 Go 代理相同的选择规则。`--json` 输出一个对象，包含 `version`、`executable`、`source` 和 `sourcePath`。`source` 为 `project`（项目直接指定版本）、`go.mod`（跟随模块的 `go` 指令）、`go.work`（跟随工作区的 `go` 指令）或 `global`（全局默认版本），`sourcePath` 是对应的配置文件或默认版本符号链接。如果选中的工具链不可用，命令返回非零退出码并在标准错误给出提示。
 
 完整选项见 `govm --help` 或 `govm <命令> --help`。
 
