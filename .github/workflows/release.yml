@@ -30,10 +30,19 @@ jobs:
       - name: Read pinned GoReleaser version
         id: tools
         run: awk '$1 == "goreleaser" { print "goreleaser=v" $2 }' .tool-versions >> "$GITHUB_OUTPUT"
+      - name: Find curated release notes
+        id: notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          notes=".github/release-notes/${RELEASE_TAG}.md"
+          if [[ -f "$notes" ]]; then
+            printf 'args=--release-notes=%s\n' "$notes" >> "$GITHUB_OUTPUT"
+          fi
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: ${{ steps.tools.outputs.goreleaser }}
-          args: release --clean
+          args: release --clean ${{ steps.notes.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}

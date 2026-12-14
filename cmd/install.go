@@ -33,7 +33,7 @@ func (a *application) installCommand() *cli.Command {
 				if project.Path == "" {
 					return cli.ShowSubcommandHelp(c)
 				}
-				if project.GoModPath != "" {
+				if project.MinimumVersionPath != "" {
 					return a.installProjectMinimum(ctx, project, force, skipChecksum)
 				}
 				a.noSuggest = false // Project series selectors also apply in exact CLI mode.
@@ -72,7 +72,7 @@ func (a *application) installProjectMinimum(ctx context.Context, project config.
 		}
 	}
 	if selected == nil {
-		return fmt.Errorf("%s: 未找到满足 Go 最低版本 %s 的工具链", project.GoModPath, project.Version)
+		return fmt.Errorf("%s: 未找到满足 Go 最低版本 %s 的工具链", project.MinimumVersionPath, project.Version)
 	}
 	return a.installSelected(ctx, selected.String(), force, skipChecksum, true)
 }

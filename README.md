@@ -58,6 +58,8 @@ go: go.mod
 
 Go 代理只查找本机工具链。无参数的 `govm install` 在本机没有可用版本时，会按同一规则从官方目录选版安装。`go` 指令明确要求预发布版本时，同系列中满足要求的预发布版本也可参与选择。govm 只读取 `go` 指令。项目可以运行 `govm init 1.26.12`，在 `.govm.yaml` 中写入 `go: "go1.26.12"` 来固定工具链。
 
+多模块工作区可以在 `go.work` 所在目录运行 `govm init go.work`，生成 `go: go.work` 的配置。它用同目录 `go.work` 的 `go` 指令作为工作区的最低版本，沿用上述选版规则；`govm current` 会显示来源为 `go.work`。govm 不会自动发现 `go.work`，也不用 `GOWORK` 环境变量改写选版来源；实际运行的 Go 命令仍按 Go 自己的规则处理工作区。子目录中更近的 `.govm.yaml` 仍然优先。
+
 完成 `govm setup` 后，在项目或子目录中运行 `govm install`，然后照常使用 `go version`、`go test ./...`。Go 代理从当前目录向上查找最近的 `.govm.yaml`。缺少项目指定的工具链时，它会提示运行 `govm install`。找不到项目配置时，`go` 使用 `govm use <版本>` 设置的默认版本。
 
 如果使用 `go -C <目录> ...`（例如 `go -C ../app version`），Go 代理会从指定目录查找项目配置，而不是从调用目录查找。
@@ -113,6 +115,8 @@ govm upgrade
 `govm upgrade --dry-run` 预览操作而不修改本地状态，例如 `govm upgrade --dry-run --remove-old 1.27.1`。缓存缺失或损坏时，升级和预览均会报错；先运行 `govm update` 刷新缓存。
 
 通过 GitHub Releases 安装的 govm 可运行 `govm upgrade govm` 自升级。它会用新发布包的 `checksums.txt` 校验下载，再替换本机可执行文件。用 `go install` 安装的构建可以重新运行上面的源码安装命令更新。
+
+自升级成功后会显示升级前后的版本。交互式终端还会显示目标版本的简短变更摘要和 Release 链接；没有摘要时只显示链接。普通命令、CI 和 Go 工具链升级不会显示这份摘要。运行自升级命令的旧版 govm 如果尚不支持此功能，本次升级不会显示摘要，可直接查看 [GitHub Releases](https://github.com/serious-snow/govm/releases)。
 
 `govm upgrade --dry-run govm` 查询 GitHub 上最新的 govm 版本和对应平台的安装包名称。
 
@@ -170,6 +174,8 @@ mise exec -- make release-check
 ## 发布
 
 推送 `v*` 版本标签会触发 GitHub Actions 的 **Release** 工作流，由 GoReleaser 构建平台归档并生成 `checksums.txt`。如果标签已推送但工作流没有启动，可以在 **Actions → Release → Run workflow** 的 `tag` 字段填入已有标签，也可以用 GitHub CLI 手动触发。[发布工作流](.github/workflows/release.yml)
+
+发版前可以在 `.github/release-notes/<标签>.md` 编写发布说明。存在与标签匹配的文件时，工作流使用它代替自动生成的提交列表。在 `## 用户可见变更` 下用 `- ` 列出最多三条简短变化供 CLI 展示；补充细节可写在其他小节。
 
 ```sh
 gh workflow run release.yml --ref main -f tag=v0.0.7

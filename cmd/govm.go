@@ -58,8 +58,8 @@ func (a *application) checkGovmUpdate(ctx context.Context) {
 	}
 }
 
-func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
-	if Version == "dev" {
+func (a *application) upgradeGOVM(ctx context.Context, currentVersion string, dryRun bool, executable func() (string, error)) error {
+	if currentVersion == "dev" {
 		return errors.New("development builds cannot self-upgrade")
 	}
 	release, asset, err := a.latestGovm(ctx)
@@ -67,12 +67,12 @@ func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
 		return err
 	}
 	tag := release.GetTagName()
-	if !version.New(tag).Greater(*version.New(Version)) {
+	if !version.New(tag).Greater(*version.New(currentVersion)) {
 		a.Println("govm 已是最新版本")
 		return nil
 	}
 	if dryRun {
-		a.Printf("升级 govm %s -> %s (%s)\n", Version, tag, asset.GetName())
+		a.Printf("升级 govm %s -> %s (%s)\n", currentVersion, tag, asset.GetName())
 		return nil
 	}
 	checksum, err := releaseChecksum(ctx, release, asset.GetName())
@@ -85,7 +85,7 @@ func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
 	}
 	defer func() { _ = os.RemoveAll(tempDir) }()
 	archive := filepath.Join(tempDir, asset.GetName())
-	a.Printf("正在升级 govm %s --> %s\n", Version, tag)
+	a.Printf("正在升级 govm %s --> %s\n", currentVersion, tag)
 	if err := httpc.Download(ctx, asset.GetBrowserDownloadURL(), archive, checksum); err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	current, err := os.Executable()
+	current, err := executable()
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,10 @@ func (a *application) upgradeGOVM(ctx context.Context, dryRun bool) error {
 	if err := updateShim(source, a.shimPath()); err != nil {
 		return fmt.Errorf("govm 已升级，Go 代理更新失败，请运行 govm setup：%w", err)
 	}
-	a.Println("govm 升级成功")
+	a.Printf("govm 升级成功：%s -> %s\n", currentVersion, tag)
+	if isTerminal(a.stdout) && a.getenv("CI") == "" {
+		a.printGovmReleaseNotes(release)
+	}
 	return nil
 }
 

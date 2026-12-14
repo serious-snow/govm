@@ -71,14 +71,14 @@ func (a *application) selectToolchain(project config.Project) (toolchainSelectio
 			return toolchainSelection{}, fmt.Errorf("%s: %w（运行 govm install 修复）", project.Path, err)
 		}
 		if v == "" {
-			if project.GoModPath != "" {
-				return toolchainSelection{}, fmt.Errorf("%s: 本机没有满足 Go 最低版本 %s 的工具链，请运行 govm install", project.GoModPath, project.Version)
+			if project.MinimumVersionPath != "" {
+				return toolchainSelection{}, fmt.Errorf("%s: 本机没有满足 Go 最低版本 %s 的工具链，请运行 govm install", project.MinimumVersionPath, project.Version)
 			}
 			return toolchainSelection{}, fmt.Errorf("%s: 本机缺少 Go %s，请运行 govm install", project.Path, project.Version)
 		}
 		selected = toolchainSelection{Version: v, Source: "project", SourcePath: project.Path}
-		if project.GoModPath != "" {
-			selected.Source, selected.SourcePath = "go.mod", project.GoModPath
+		if project.MinimumVersionPath != "" {
+			selected.Source, selected.SourcePath = filepath.Base(project.MinimumVersionPath), project.MinimumVersionPath
 		}
 	} else {
 		active := a.store.Active()
@@ -101,7 +101,7 @@ func (a *application) selectToolchain(project config.Project) (toolchainSelectio
 }
 
 func (a *application) findProjectVersion(project config.Project) (string, error) {
-	if project.GoModPath == "" {
+	if project.MinimumVersionPath == "" {
 		return a.findInstalledVersion(project.Version, isMinorVersion(project.Version))
 	}
 	if err := a.readLocalInstallVersion(); err != nil {

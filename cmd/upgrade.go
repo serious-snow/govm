@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 
 	"github.com/urfave/cli/v3"
@@ -32,7 +33,7 @@ func (a *application) upgradeCommand() *cli.Command {
 				if removeOld {
 					return errors.New("--remove-old only applies to Go toolchain upgrades")
 				}
-				return a.upgradeGOVM(ctx, dryRun)
+				return a.upgradeGOVM(ctx, Version, dryRun, os.Executable)
 			}
 			return a.upgrade(ctx, trimVersion(v), dryRun, removeOld)
 		},

@@ -16,32 +16,43 @@ import (
 )
 
 type Project struct {
-	Path      string
-	Version   string
-	GoModPath string
+	Path               string
+	Version            string
+	MinimumVersionPath string
 }
 
 const (
 	projectFilename = ".govm.yaml"
 	goModSelector   = "go.mod"
+	goWorkSelector  = "go.work"
 )
 
-func projectVersionFromGoMod(name string) (string, error) {
+func projectMinimumVersion(name string) (string, error) {
 	data, err := os.ReadFile(name)
 	if err != nil {
 		return "", err
 	}
-	mod, err := modfile.Parse(name, data, nil)
-	if err != nil {
-		return "", err
+	var directive *modfile.Go
+	if filepath.Base(name) == goWorkSelector {
+		work, err := modfile.ParseWork(name, data, nil)
+		if err != nil {
+			return "", err
+		}
+		directive = work.Go
+	} else {
+		mod, err := modfile.Parse(name, data, nil)
+		if err != nil {
+			return "", err
+		}
+		directive = mod.Go
 	}
-	if mod.Go == nil {
+	if directive == nil {
 		return "", fmt.Errorf("%s has no go directive", name)
 	}
-	if !goversion.IsValid("go" + mod.Go.Version) {
-		return "", fmt.Errorf("%s: invalid go version %q", name, mod.Go.Version)
+	if !goversion.IsValid("go" + directive.Version) {
+		return "", fmt.Errorf("%s: invalid go version %q", name, directive.Version)
 	}
-	selected, err := parseProjectVersion(mod.Go.Version)
+	selected, err := parseProjectVersion(directive.Version)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}
@@ -54,12 +65,16 @@ func InitProject(rawVersion string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	selector := goModSelector
-	if rawVersion == "" {
-		if _, err := projectVersionFromGoMod(filepath.Join(filepath.Dir(name), goModSelector)); err != nil {
-			return "", fmt.Errorf("pass an explicit version to govm init: %w", err)
+	selector := strings.TrimSpace(rawVersion)
+	switch selector {
+	case "", goModSelector, goWorkSelector:
+		if selector == "" {
+			selector = goModSelector
 		}
-	} else {
+		if _, err := projectMinimumVersion(filepath.Join(filepath.Dir(name), selector)); err != nil {
+			return "", fmt.Errorf("cannot follow %s (pass an explicit version to govm init instead): %w", selector, err)
+		}
+	default:
 		selected, err := parseProjectVersion(rawVersion)
 		if err != nil {
 			return "", err
@@ -135,10 +150,12 @@ func readProject(name string) (Project, error) {
 		return Project{}, errors.New("expected a single YAML document")
 	}
 	project := Project{Path: name}
-	if strings.TrimSpace(cfg.Go) == goModSelector {
-		project.GoModPath = filepath.Join(filepath.Dir(name), goModSelector)
-		project.Version, err = projectVersionFromGoMod(project.GoModPath)
-	} else {
+	selector := strings.TrimSpace(cfg.Go)
+	switch selector {
+	case goModSelector, goWorkSelector:
+		project.MinimumVersionPath = filepath.Join(filepath.Dir(name), selector)
+		project.Version, err = projectMinimumVersion(project.MinimumVersionPath)
+	default:
 		project.Version, err = parseProjectVersion(cfg.Go)
 	}
 	return project, err

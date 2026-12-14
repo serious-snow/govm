@@ -33,7 +33,7 @@ func (a *application) doctor() error {
 	project, projectErr := config.FindProject()
 	if projectErr != nil {
 		issue("项目配置", projectErr)
-		a.Println("检查 .govm.yaml 的 go 字段或同目录 go.mod 的 go 指令")
+		a.Println("检查 .govm.yaml 的 go 字段或同目录 go.mod / go.work 的 go 指令")
 	} else if project.Path != "" {
 		a.Printf("[OK] 项目配置: %s\n", project.Path)
 	} else {

@@ -31,6 +31,13 @@ func projectGoMod(t *testing.T, dir, contents string) {
 	}
 }
 
+func projectGoWork(t *testing.T, dir, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "go.work"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInitFromGoMod(t *testing.T) {
 	for _, tt := range []struct{ directive, want string }{
 		{"1.26", "1.26"}, {"1.26.0", "1.26.0"}, {"1.26.1", "1.26.1"},
@@ -84,6 +91,64 @@ func TestInitRequiresValidGoModOrExplicitVersion(t *testing.T) {
 			cfg, err := config.FindProject()
 			if err != nil || cfg.Version != "1.26.12" {
 				t.Fatalf("explicit project version = %q, %v, want 1.26.12", cfg.Version, err)
+			}
+		})
+	}
+}
+
+func TestInitFromGoWork(t *testing.T) {
+	a, root, _ := setupApplication(t)
+	workspace := t.TempDir()
+	t.Chdir(workspace)
+	projectGoMod(t, workspace, "module example.com/root\n\ngo 1.26.1\n")
+	projectGoWork(t, workspace, "go 1.27.2\n\ntoolchain go1.28.0\n\nuse ./app\n")
+	if err := runTestCLI(t, a, "init", "go.work"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(".govm.yaml")
+	if err != nil || string(data) != "go: go.work\n" {
+		t.Fatalf("project configuration = %q, %v", data, err)
+	}
+
+	nested := filepath.Join(workspace, "app")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeInstall(t, root, "1.27.1")
+	if _, err := a.currentToolchainFrom(nested); err == nil || !strings.Contains(err.Error(), "go.work") || !strings.Contains(err.Error(), "1.27.2") {
+		t.Fatalf("missing workspace minimum: %v", err)
+	}
+	fakeInstall(t, root, "1.27.3")
+	fakeInstall(t, root, "1.28.1")
+	selected, err := a.currentToolchainFrom(nested)
+	if err != nil || selected.Version != "1.27.3" || selected.Source != "go.work" || selected.SourcePath != filepath.Join(workspace, "go.work") {
+		t.Fatalf("workspace selection = %+v, %v", selected, err)
+	}
+	projectConfig(t, nested, "go: go1.28.1\n")
+	selected, err = a.currentToolchainFrom(nested)
+	if err != nil || selected.Version != "1.28.1" || selected.Source != "project" {
+		t.Fatalf("closest project selection = %+v, %v", selected, err)
+	}
+}
+
+func TestInitRejectsUnusableGoWork(t *testing.T) {
+	for _, tt := range []struct{ name, contents string }{
+		{"missing file", ""},
+		{"missing directive", "use ./app\n"},
+		{"invalid directive", "go invalid\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _, _ := setupApplication(t)
+			workspace := t.TempDir()
+			t.Chdir(workspace)
+			if tt.contents != "" {
+				projectGoWork(t, workspace, tt.contents)
+			}
+			if err := runTestCLI(t, a, "init", "go.work"); err == nil || !strings.Contains(err.Error(), "go.work") {
+				t.Fatalf("expected a go.work error, got %v", err)
+			}
+			if _, err := os.Stat(".govm.yaml"); !os.IsNotExist(err) {
+				t.Fatalf("failed init left a project configuration: %v", err)
 			}
 		})
 	}
@@ -185,11 +250,22 @@ func TestProjectInstallRefreshesIfNoUsableLocalMatch(t *testing.T) {
 }
 
 func TestProjectInstallDownloadsCompatibleVersion(t *testing.T) {
+	for _, selector := range []string{"go.mod", "go.work"} {
+		t.Run(selector, func(t *testing.T) { testProjectInstallDownloadsCompatibleVersion(t, selector) })
+	}
+}
+
+func testProjectInstallDownloadsCompatibleVersion(t *testing.T, selector string) {
+	t.Helper()
 	a, root, _ := setupApplication(t)
 	project := t.TempDir()
 	t.Chdir(project)
-	projectConfig(t, project, "go: go.mod\n")
-	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.2\n")
+	projectConfig(t, project, "go: "+selector+"\n")
+	if selector == "go.work" {
+		projectGoWork(t, project, "go 1.27.2\n\nuse ./app\n")
+	} else {
+		projectGoMod(t, project, "module example.com/app\n\ngo 1.27.2\n")
+	}
 	fakeInstall(t, root, "1.27.1")
 	const want = "1.27.4"
 	payload := testGoZip(t, want)
@@ -283,7 +359,8 @@ func TestShimSelectsToolchainFromChdirFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectConfig(t, origin, "go: go1.27.1\n")
-	projectConfig(t, target, "go: go1.27.3\n")
+	projectConfig(t, target, "go: go.work\n")
+	projectGoWork(t, target, "go 1.27.3\n\nuse ./nested\n")
 	goRoot := fakeInstall(t, root, "1.27.3")
 	const script = "#!/bin/sh\n[ -f origin-marker ] || exit 42\nprintf '%s\\n' 'selected 1.27.3' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(goRoot, "bin", toolchain.GoExecutable()), []byte(script), 0o755); err != nil {
