@@ -52,11 +52,51 @@ func (a *application) setupCommand() *cli.Command {
 }
 
 func (a *application) runShim(ctx context.Context, args []string) error {
-	selected, err := a.currentToolchain()
+	dir, err := shimProjectDir(args)
 	if err != nil {
 		return err
 	}
+	selected, err := a.currentToolchainFrom(dir)
+	if err != nil {
+		return err
+	}
+	// The managed Go command still handles -C itself. Do not change the
+	// process directory here or a relative -C would be applied twice.
 	return toolchain.Run(ctx, selected.root, append([]string{"go"}, args...), a.stdin, a.stdout, a.stderr)
+}
+
+func shimProjectDir(args []string) (string, error) {
+	// Go accepts -C before a command or as its first flag, including after
+	// a subcommand of mod or work. Flags after operands belong to the command.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		group := args[0]
+		args = args[1:]
+		if (group == "mod" || group == "work") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			args = args[1:]
+		}
+	}
+	if len(args) == 0 {
+		return ".", nil
+	}
+	flag, dir, inline := strings.Cut(args[0], "=")
+	if flag != "-C" && flag != "--C" {
+		return ".", nil
+	}
+	if !inline && len(args) > 1 {
+		dir = args[1]
+	}
+	if dir == "" {
+		return "", fmt.Errorf("%s requires a directory", flag)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("%s %q: %w", flag, dir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s %q: not a directory", flag, dir)
+	}
+	// Follow links before looking for the target directory's ancestors.
+	return filepath.EvalSymlinks(dir)
 }
 
 func pathEqual(a, b string) bool {

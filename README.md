@@ -60,6 +60,8 @@ Go 代理只查找本机工具链。无参数的 `govm install` 在本机没有�
 
 完成 `govm setup` 后，在项目或子目录中运行 `govm install`，然后照常使用 `go version`、`go test ./...`。Go 代理从当前目录向上查找最近的 `.govm.yaml`。缺少项目指定的工具链时，它会提示运行 `govm install`。找不到项目配置时，`go` 使用 `govm use <版本>` 设置的默认版本。
 
+如果使用 `go -C <目录> ...`（例如 `go -C ../app version`），Go 代理会从指定目录查找项目配置，而不是从调用目录查找。
+
 - `go1.26.12` 固定到指定版本。`govm install` 会在缺少该版本或安装损坏时安装它。
 - `go1.26` 选择本机 1.26 系列最新的可用稳定补丁。`govm install` 只在本机缺少匹配工具链时查询官方最新补丁并安装。
 
@@ -104,9 +106,11 @@ govm upgrade --dry-run
 govm upgrade
 ```
 
-`govm upgrade` 根据缓存的官方版本目录升级各 Go 次版本系列的补丁，并保留 `hold` 保护的版本。可以用 `govm upgrade <已安装版本>` 只升级指定版本。
+`govm upgrade` 根据缓存的官方版本目录安装各 Go 次版本系列的新补丁；如果全局默认版本在本次升级范围内，也会切换到新补丁。默认保留旧工具链，让固定到旧版本的项目继续可用。可以用 `govm upgrade <已安装版本>` 只升级指定版本。
 
-`govm upgrade --dry-run` 读取本机缓存的版本目录，预览安装、卸载、全局默认版本切换和因 `hold` 保留的版本。缺少缓存时先运行 `govm update`。可以加版本号缩小范围，例如 `govm upgrade --dry-run 1.27.1`。
+如果确认没有项目需要旧工具链，可以加 `--remove-old`，卸载被替换的版本并清理对应的下载缓存；`hold` 保护的版本仍不会升级或卸载。
+
+`govm upgrade --dry-run` 预览操作而不修改本地状态，例如 `govm upgrade --dry-run --remove-old 1.27.1`。缓存缺失或损坏时，升级和预览均会报错；先运行 `govm update` 刷新缓存。
 
 通过 GitHub Releases 安装的 govm 可运行 `govm upgrade govm` 自升级。它会用新发布包的 `checksums.txt` 校验下载，再替换本机可执行文件。用 `go install` 安装的构建可以重新运行上面的源码安装命令更新。
 

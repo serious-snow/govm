@@ -265,6 +265,57 @@ func TestCurrentProjectSelectionAndMissingVersion(t *testing.T) {
 	}
 }
 
+func TestShimSelectsToolchainFromChdirFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture is a Unix shell script")
+	}
+	a, root, out := setupApplication(t)
+	workspace := t.TempDir()
+	origin, target := filepath.Join(workspace, "origin"), filepath.Join(workspace, "target")
+	nested := filepath.Join(target, "nested")
+	for _, dir := range []string{origin, nested} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(origin)
+	if err := os.WriteFile("origin-marker", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projectConfig(t, origin, "go: go1.27.1\n")
+	projectConfig(t, target, "go: go1.27.3\n")
+	goRoot := fakeInstall(t, root, "1.27.3")
+	const script = "#!/bin/sh\n[ -f origin-marker ] || exit 42\nprintf '%s\\n' 'selected 1.27.3' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(goRoot, "bin", toolchain.GoExecutable()), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join("..", "target", "nested")
+	for _, args := range [][]string{{"-C", dir, "version"}, {"version", "-C=" + dir}, {"work", "sync", "--C", dir}} {
+		out.Reset()
+		if err := a.runShim(t.Context(), args); err != nil {
+			t.Fatalf("go %v: %v", args, err)
+		}
+		if want := "selected 1.27.3\n" + strings.Join(args, "\n") + "\n"; out.String() != want {
+			t.Errorf("go %v: output %q, want %q", args, out, want)
+		}
+	}
+}
+
+func TestShimChdirFlagPositionAndErrors(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := shimProjectDir([]string{"run", "main.go", "-C", file}); dir != "." || err != nil {
+		t.Fatalf("a program argument changed the project directory: %q, %v", dir, err)
+	}
+	for _, args := range [][]string{{"-C"}, {"version", "-C="}, {"-C", file}, {"-C", filepath.Join(t.TempDir(), "missing")}} {
+		if dir, err := shimProjectDir(args); err == nil {
+			t.Errorf("go %v: got directory %q, want an error", args, dir)
+		}
+	}
+}
+
 func TestInstallShimCanRefresh(t *testing.T) {
 	dir := t.TempDir()
 	shim := filepath.Join(dir, toolchain.GoExecutable())

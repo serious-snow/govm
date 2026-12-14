@@ -49,7 +49,11 @@ func (a *application) currentCommand() *cli.Command {
 }
 
 func (a *application) currentToolchain() (toolchainSelection, error) {
-	project, err := config.FindProject()
+	return a.currentToolchainFrom(".")
+}
+
+func (a *application) currentToolchainFrom(dir string) (toolchainSelection, error) {
+	project, err := config.FindProjectFrom(dir)
 	if err != nil {
 		return toolchainSelection{}, err
 	}

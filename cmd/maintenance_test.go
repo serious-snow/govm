@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,7 +81,7 @@ func TestDryRunRespectsHoldsWithoutMigration(t *testing.T) {
 	if err := a.store.SaveCatalog(state.Catalog{Go: []*state.GoRelease{{Version: *version.New("1.27.3")}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runTestCLI(t, a, "upgrade", "--dry-run"); err != nil {
+	if err := runTestCLI(t, a, "upgrade", "--dry-run", "--remove-old"); err != nil {
 		t.Fatal(err)
 	}
 	wantLines := []string{"安装 Go 1.27.3", "卸载 Go 1.27.1", "保留 Go 1.27.0 (hold)"}
@@ -106,7 +108,7 @@ func TestDryRunRespectsHoldsWithoutMigration(t *testing.T) {
 	}
 	// Reuse an installed target to run the same plan without downloading a toolchain.
 	fakeInstall(t, root, "1.27.3")
-	if err := runTestCLI(t, a, "upgrade"); err != nil {
+	if err := runTestCLI(t, a, "upgrade", "--remove-old"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
@@ -117,6 +119,82 @@ func TestDryRunRespectsHoldsWithoutMigration(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && a.store.Active().String() != "1.27.3" {
 		t.Fatal("upgrade did not switch the global version")
+	}
+}
+
+func TestUpgradeRetainsPinnedVersionByDefault(t *testing.T) {
+	a, root, out := setupApplication(t)
+	if err := a.load(); err != nil {
+		t.Fatal(err)
+	}
+	const old, latest = "1.27.1", "1.27.3"
+	oldRoot := fakeInstall(t, root, old)
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(oldRoot, a.store.LinkPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := t.TempDir()
+	t.Chdir(project)
+	projectConfig(t, project, "go: go"+old+"\n")
+	payload := testGoZip(t, latest)
+	release := &state.GoRelease{Version: *version.New(latest), Filename: "fixture.zip", Sha256: fmt.Sprintf("%x", sha256.Sum256(payload))}
+	if err := os.WriteFile(filepath.Join(a.store.CachePath, release.Filename), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldArchive := filepath.Join(a.store.CachePath, toolchain.ArchiveName(old, runtime.GOOS, runtime.GOARCH))
+	if err := os.WriteFile(oldArchive, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.SaveCatalog(state.Catalog{Go: []*state.GoRelease{release}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runTestCLI(t, a, "upgrade", "--dry-run", old); err != nil {
+		t.Fatal(err)
+	}
+	if preview := out.String(); !strings.Contains(preview, "安装 Go "+latest) || !strings.Contains(preview, "保留旧版本") || strings.Contains(preview, "卸载") {
+		t.Fatalf("unexpected preview: %s", preview)
+	}
+	if err := runTestCLI(t, a, "upgrade", old); err != nil {
+		t.Fatal(err)
+	}
+	if item, found, err := a.store.Inspect(latest); err != nil || !found || item.Problem != "" {
+		t.Fatalf("upgrade did not install the target: %+v, %v, %v", item, found, err)
+	}
+	if selected, err := a.currentToolchain(); err != nil || selected.Version != old {
+		t.Fatalf("fixed project selection = %q, %v; want %s", selected.Version, err, old)
+	}
+	if _, err := os.Stat(oldArchive); err != nil {
+		t.Fatalf("upgrade removed the old archive: %v", err)
+	}
+	if runtime.GOOS != "windows" && a.store.Active().String() != latest {
+		t.Fatal("upgrade did not switch the global version")
+	}
+	out.Reset()
+	if err := runTestCLI(t, a, "upgrade", old); err != nil || !strings.Contains(out.String(), "没有可升级的版本") {
+		t.Fatalf("repeated upgrade: %v, output %q", err, out)
+	}
+}
+
+func TestUpgradeRequiresValidCatalog(t *testing.T) {
+	for _, name := range []string{"missing", "corrupt"} {
+		t.Run(name, func(t *testing.T) {
+			a, _, out := setupApplication(t)
+			if err := a.load(); err != nil {
+				t.Fatal(err)
+			}
+			if name == "corrupt" {
+				if err := os.WriteFile(filepath.Join(a.store.CachePath, "version.json"), []byte("not-json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, args := range [][]string{{"upgrade"}, {"upgrade", "--dry-run"}} {
+				err := runTestCLI(t, a, args...)
+				if err == nil || !strings.Contains(err.Error(), "govm update") || out.Len() != 0 {
+					t.Errorf("%v: error %v, output %q", args, err, out)
+				}
+			}
+		})
 	}
 }
 

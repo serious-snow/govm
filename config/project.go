@@ -79,7 +79,12 @@ func InitProject(rawVersion string) (string, error) {
 
 // FindProject loads the closest project configuration to the working directory.
 func FindProject() (Project, error) {
-	dir, err := os.Getwd()
+	return FindProjectFrom(".")
+}
+
+// FindProjectFrom loads the closest project configuration to dir.
+func FindProjectFrom(dir string) (Project, error) {
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return Project{}, err
 	}
