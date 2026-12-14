@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goversion "go/version"
 	"path/filepath"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/serious-snow/govm/config"
 	"github.com/serious-snow/govm/internal/toolchain"
+	"github.com/serious-snow/govm/pkg/version"
 )
 
 type toolchainSelection struct {
@@ -60,11 +62,14 @@ func (a *application) currentToolchain() (toolchainSelection, error) {
 func (a *application) selectToolchain(project config.Project) (toolchainSelection, error) {
 	var selected toolchainSelection
 	if project.Path != "" {
-		v, err := a.findInstalledVersion(project.Version, isMinorVersion(project.Version))
+		v, err := a.findProjectVersion(project)
 		if err != nil {
 			return toolchainSelection{}, fmt.Errorf("%s: %w（运行 govm install 修复）", project.Path, err)
 		}
 		if v == "" {
+			if project.GoModPath != "" {
+				return toolchainSelection{}, fmt.Errorf("%s: 本机没有满足 Go 最低版本 %s 的工具链，请运行 govm install", project.GoModPath, project.Version)
+			}
 			return toolchainSelection{}, fmt.Errorf("%s: 本机缺少 Go %s，请运行 govm install", project.Path, project.Version)
 		}
 		selected = toolchainSelection{Version: v, Source: "project", SourcePath: project.Path}
@@ -89,4 +94,44 @@ func (a *application) selectToolchain(project config.Project) (toolchainSelectio
 	selected.root = filepath.Join(a.store.InstallPath, selected.Version, "go")
 	selected.Executable = filepath.Join(selected.root, "bin", toolchain.GoExecutable())
 	return selected, nil
+}
+
+func (a *application) findProjectVersion(project config.Project) (string, error) {
+	if project.GoModPath == "" {
+		return a.findInstalledVersion(project.Version, isMinorVersion(project.Version))
+	}
+	if err := a.readLocalInstallVersion(); err != nil {
+		return "", err
+	}
+	minimum := version.New(project.Version)
+	var selected *version.Version
+	for _, installed := range a.localInstallVersions {
+		if preferCompatibleVersion(installed, selected, minimum) {
+			selected = installed
+		}
+	}
+	if selected == nil {
+		return "", nil
+	}
+	return selected.String(), nil
+}
+
+// preferCompatibleVersion favors the closest Go series and its newest compatible release.
+func preferCompatibleVersion(candidate, selected, minimum *version.Version) bool {
+	minimumIsPrerelease := minimum.RC || minimum.Beta
+	if (candidate.RC || candidate.Beta) &&
+		(!minimumIsPrerelease || candidate.MinorVersion() != minimum.MinorVersion()) {
+		return false
+	}
+	name := "go" + candidate.String()
+	if goversion.Compare(name, "go"+minimum.String()) < 0 {
+		return false
+	}
+	if selected == nil {
+		return true
+	}
+	if series := goversion.Compare("go"+candidate.MinorVersion(), "go"+selected.MinorVersion()); series != 0 {
+		return series < 0
+	}
+	return goversion.Compare(name, "go"+selected.String()) > 0
 }

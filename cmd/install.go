@@ -33,9 +33,12 @@ func (a *application) installCommand() *cli.Command {
 				if project.Path == "" {
 					return cli.ShowSubcommandHelp(c)
 				}
-				a.noSuggest = false // A project selector has the same meaning in install and in the go shim.
-				if a.isMinorSelector(project.Version) {
-					selected, err := a.resolveInstalledVersion(project.Version)
+				if project.GoModPath != "" {
+					return a.installProjectMinimum(ctx, project, force, skipChecksum)
+				}
+				a.noSuggest = false // Project series selectors also apply in exact CLI mode.
+				if isMinorVersion(project.Version) {
+					selected, err := a.findProjectVersion(project)
 					if err != nil {
 						return err
 					}
@@ -48,6 +51,30 @@ func (a *application) installCommand() *cli.Command {
 			return a.installVersion(ctx, trimVersion(v), force, skipChecksum)
 		},
 	}
+}
+
+func (a *application) installProjectMinimum(ctx context.Context, project config.Project, force, skipChecksum bool) error {
+	installed, err := a.findProjectVersion(project)
+	if err != nil {
+		return err
+	}
+	if installed != "" {
+		return a.installSelected(ctx, installed, force, skipChecksum, false)
+	}
+	if err := a.reloadAvailable(ctx); err != nil {
+		return err
+	}
+	minimum := version.New(project.Version)
+	var selected *version.Version
+	for _, release := range a.remoteVersion.Go {
+		if release != nil && preferCompatibleVersion(&release.Version, selected, minimum) {
+			selected = &release.Version
+		}
+	}
+	if selected == nil {
+		return fmt.Errorf("%s: 未找到满足 Go 最低版本 %s 的工具链", project.GoModPath, project.Version)
+	}
+	return a.installSelected(ctx, selected.String(), force, skipChecksum, true)
 }
 
 func (a *application) installVersion(ctx context.Context, requested string, force, skipChecksum bool) error {

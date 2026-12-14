@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/serious-snow/govm/internal/state"
+	"github.com/serious-snow/govm/internal/toolchain"
 	"github.com/serious-snow/govm/pkg/version"
 )
 
@@ -28,6 +29,35 @@ func TestDoctorReportsProblemsWithoutInitializing(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("doctor initialized govm home: %v", err)
+	}
+}
+
+func TestDoctorReportsShadowedShimAndProjectSelection(t *testing.T) {
+	a, root, out := setupApplication(t)
+	project := t.TempDir()
+	t.Chdir(project)
+	projectConfig(t, project, "go: go.mod\n")
+	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.1\n")
+	selected := fakeInstall(t, root, "1.27.3")
+	first := filepath.Join(fakeInstall(t, t.TempDir(), "1.26.5"), "bin", toolchain.GoExecutable())
+	shim := filepath.Join(root, "bin", toolchain.GoExecutable())
+	if err := os.MkdirAll(filepath.Dir(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(first)+string(os.PathListSeparator)+filepath.Dir(shim))
+	if err := runTestCLI(t, a, "doctor"); err == nil {
+		t.Fatal("doctor succeeded with a shadowed shim")
+	}
+	for _, want := range []string{first, shim, "govm 选中的工具链", filepath.Join(selected, "bin", toolchain.GoExecutable()), "来源", filepath.Join(project, "go.mod")} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("doctor output %q lacks %q", out, want)
+		}
+	}
+	if strings.Contains(out.String(), "govm setup") {
+		t.Errorf("doctor suggested reinstalling the usable shim: %q", out)
 	}
 }
 

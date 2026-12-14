@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	goversion "go/version"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,11 +38,10 @@ func projectVersionFromGoMod(name string) (string, error) {
 	if mod.Go == nil {
 		return "", fmt.Errorf("%s has no go directive", name)
 	}
-	selected := mod.Go.Version
-	if strings.Count(selected, ".") == 2 {
-		selected = strings.TrimSuffix(selected, ".0")
+	if !goversion.IsValid("go" + mod.Go.Version) {
+		return "", fmt.Errorf("%s: invalid go version %q", name, mod.Go.Version)
 	}
-	selected, err = parseProjectVersion(selected)
+	selected, err := parseProjectVersion(mod.Go.Version)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}

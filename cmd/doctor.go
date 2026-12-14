@@ -44,7 +44,8 @@ func (a *application) doctor() error {
 		a.Println("检查 GOVM_HOME 下的 conf.yaml 和安装目录配置")
 	} else {
 		first, err := exec.LookPath(toolchain.GoExecutable())
-		if err == nil && pathEqual(first, a.shimPath()) {
+		shim := a.shimPath()
+		if err == nil && pathEqual(first, shim) {
 			a.Printf("[OK] PATH: %s\n", first)
 		} else {
 			if err != nil {
@@ -52,14 +53,18 @@ func (a *application) doctor() error {
 			} else {
 				issue("PATH 优先使用", first)
 			}
-			a.Printf("运行 govm setup，将 %s 放到 PATH 开头并重开终端\n", a.store.BinPath)
+			a.Printf("govm 的 Go 代理路径为 %s\n", shim)
+			if _, err := exec.LookPath(shim); err != nil {
+				a.Println("运行 govm setup 安装 Go 代理")
+			}
+			a.Printf("将 %s 放到 PATH 开头并重开终端\n", a.store.BinPath)
 		}
 		if projectErr == nil {
 			selected, err := a.selectToolchain(project)
 			if err != nil {
 				issue("当前工具链", err)
 			} else {
-				a.Printf("[OK] 当前工具链: Go %s (%s)\n", selected.Version, selected.Executable)
+				a.Printf("[OK] govm 选中的工具链为 Go %s (%s)，来源 %s\n", selected.Version, selected.Executable, selected.SourcePath)
 			}
 		}
 		installations, err := a.store.Installed()

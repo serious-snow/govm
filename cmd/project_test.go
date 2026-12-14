@@ -33,7 +33,7 @@ func projectGoMod(t *testing.T, dir, contents string) {
 
 func TestInitFromGoMod(t *testing.T) {
 	for _, tt := range []struct{ directive, want string }{
-		{"1.26", "1.26"}, {"1.26.0", "1.26"}, {"1.26.1", "1.26.1"},
+		{"1.26", "1.26"}, {"1.26.0", "1.26.0"}, {"1.26.1", "1.26.1"},
 	} {
 		t.Run(tt.directive, func(t *testing.T) {
 			a, root, _ := setupApplication(t)
@@ -129,7 +129,16 @@ func TestProjectInstallPrefersLocalAndExplicitSelectorRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeInstall(t, root, "1.27.6rc1")
-	for _, tt := range []struct{ directive, want string }{{"1.27.0", "1.27.2"}, {"1.27.1", "1.27.1"}} {
+	fakeInstall(t, root, "1.28rc1")
+	fakeInstall(t, root, "1.28.0")
+	fakeInstall(t, root, "1.28.2")
+	fakeInstall(t, root, "1.29.0")
+	for _, tt := range []struct{ directive, want string }{
+		{"1.27.0", "1.27.2"},
+		{"1.27.1", "1.27.2"},
+		{"1.27.3", "1.28.2"},
+		{"1.28rc1", "1.28.2"},
+	} {
 		projectGoMod(t, project, "module example.com/app\n\ngo "+tt.directive+"\n")
 		out.Reset()
 		if err := runTestCLI(t, a, "install"); err != nil {
@@ -166,11 +175,49 @@ func TestProjectInstallRefreshesIfNoUsableLocalMatch(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	a.downloadURL = server.URL + "/"
-	for _, cfg := range []string{"go: go1.28\n", "go: go1.27.3\n"} {
+	projectGoMod(t, project, "module example.com/app\n\ngo 1.28.0\n")
+	for _, cfg := range []string{"go: go1.28\n", "go: go1.27.3\n", "go: go.mod\n"} {
 		projectConfig(t, project, cfg)
 		if err := runTestCLI(t, a, "install"); err == nil || !strings.Contains(err.Error(), "503") {
 			t.Errorf("configuration %q without matching local version: expected catalogue error, got %v", cfg, err)
 		}
+	}
+}
+
+func TestProjectInstallDownloadsCompatibleVersion(t *testing.T) {
+	a, root, _ := setupApplication(t)
+	project := t.TempDir()
+	t.Chdir(project)
+	projectConfig(t, project, "go: go.mod\n")
+	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.2\n")
+	fakeInstall(t, root, "1.27.1")
+	const want = "1.27.4"
+	payload := testGoZip(t, want)
+	catalog := []struct{ Files []map[string]string }{{}}
+	for _, v := range []string{"1.28.3", "1.27.1", "1.27.2", want, "1.26.9"} {
+		catalog[0].Files = append(catalog[0].Files, map[string]string{
+			"filename": "go" + v + ".zip", "version": "go" + v, "kind": "archive",
+			"os": runtime.GOOS, "arch": runtime.GOARCH, "sha256": fmt.Sprintf("%x", sha256.Sum256(payload)),
+		})
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			_ = json.NewEncoder(w).Encode(catalog)
+		case "/go" + want + ".zip":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	a.downloadURL = server.URL + "/"
+	if err := runTestCLI(t, a, "install"); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := a.currentToolchain()
+	if err != nil || selected.Version != want {
+		t.Fatalf("current version = %q, %v, want %s", selected.Version, err, want)
 	}
 }
 
@@ -186,7 +233,7 @@ func TestCurrentProjectSelectionAndMissingVersion(t *testing.T) {
 	}
 	t.Chdir(subdir)
 	projectConfig(t, project, "go: go.mod\n")
-	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.0\n")
+	projectGoMod(t, project, "module example.com/app\n\ngo 1.27.1\n")
 	projectConfig(t, subdir, "go: go1.27.0\n")
 	for _, tt := range []struct{ dir, version, executableRoot, source, sourceFile string }{
 		{subdir, "1.27.0", exact, "project", ".govm.yaml"},
